@@ -18,7 +18,11 @@ public interface VoucherReconciliation {
                       long difference, long mismatched) {
     }
 
-    /** An ISSUED quote whose funding is missing ({@code no_funding}), in another unit, or of another amount. */
+    /**
+     * An ISSUED quote whose funding is missing ({@code no_funding}), in another unit ({@code unit_mismatch}),
+     * of another amount than charged ({@code amount_mismatch}), or also backing another ISSUED quote
+     * ({@code shared_funding}). The first that applies, in that order.
+     */
     record Finding(String quoteId, String unit, long faceValue, long charged, Long funded, String fundingUnit,
                    String problem, Instant updatedAt) {
     }
