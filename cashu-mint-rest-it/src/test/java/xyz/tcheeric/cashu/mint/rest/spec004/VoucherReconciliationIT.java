@@ -181,10 +181,69 @@ class VoucherReconciliationIT extends AbstractVoucherDurableIT {
         String stored = jdbc.queryForObject("SELECT customer_id FROM voucher_quote WHERE quote_id = ?", String.class, qid);
         String merchant = jdbc.queryForObject("SELECT merchant_id FROM voucher_quote WHERE quote_id = ?", String.class, qid);
         assertThat(r.getBody()).doesNotContain("npub1reconciliation-pii").doesNotContain("merchant-pii")
-                .doesNotContain(stored).doesNotContain(merchant).doesNotContain("customer").doesNotContain("merchantId");
+                .doesNotContain(stored).doesNotContain(merchant).doesNotContain("customerId").doesNotContain("merchantId");
         JsonNode body = MAPPER.readTree(r.getBody());
         assertThat(body.get("findings")).hasSize(1);
         assertThat(body.get("findingsTruncated").asBoolean()).isTrue();
+    }
+
+    @Test
+    void twoVouchersOnOnePaymentAreFlaggedAndTheMoneyIsCountedOnce() throws Exception {
+        // Regression: a funding row was summed once per quote, so two vouchers riding on one payment
+        // looked fully funded, each matching its own charge, and the totals showed twice the money.
+        String u = unit();
+        String fid = VoucherTestSupport.newFundingId();
+        var f = VoucherTestSupport.customerPaymentFunding(fid, 100, "rec-it", "evt-" + UUID.randomUUID());
+        f.setUnit(u);
+        voucherFundingJpaRepository.saveAndFlush(f);
+        String a = sharing(u, fid);
+        String b = sharing(u, fid);
+        JsonNode body = read("reconciliation-it", "it-recon-password");
+        JsonNode t = totalsFor(body, u);
+        assertThat(t.get("charged").asLong()).isEqualTo(200);
+        assertThat(t.get("funded").asLong()).as("one payment counted once").isEqualTo(100);
+        assertThat(t.get("difference").asLong()).isEqualTo(100);
+        assertThat(t.get("mismatched").asLong()).isEqualTo(2);
+        assertThat(finding(body, a).get("problem").asText()).isEqualTo("shared_funding");
+        assertThat(finding(body, b).get("problem").asText()).isEqualTo("shared_funding");
+    }
+
+    @Test
+    void aFundingRowAlsoNamedByAnUnfinishedQuoteIsNotShared() throws Exception {
+        // Sharing is counted among ISSUED quotes only: a FUNDED quote that has not been issued yet
+        // has taken nothing out, so it must not turn a correct voucher into a finding.
+        String u = unit();
+        String issued = issued(u, 100, 100L, u);
+        String fid = jdbc.queryForObject("SELECT funding_id FROM voucher_quote WHERE quote_id = ?", String.class, issued);
+        VoucherQuoteEntity pending = VoucherTestSupport.fundedQuote(VoucherTestSupport.newQuoteId("rec"), 1000, fid);
+        pending.setChargedAmount(100);
+        pending.setUnit(u);
+        voucherQuoteJpaRepository.saveAndFlush(pending);
+        JsonNode body = read("reconciliation-it", "it-recon-password");
+        assertThat(totalsFor(body, u).get("difference").asLong()).isZero();
+        assertThat(finding(body, issued)).isNull();
+    }
+
+    @Test
+    void anIssuedVoucherIsNeverStuckHoweverOld() throws Exception {
+        String u = unit();
+        String old = issued(u, 10, 10L, u);
+        jdbc.update("UPDATE voucher_quote SET updated_at = ? WHERE quote_id = ?",
+                java.sql.Timestamp.from(Instant.now().minusSeconds(30 * 86_400)), old);
+        JsonNode body = read("reconciliation-it", "it-recon-password");
+        for (JsonNode s : body.get("stuck")) {
+            assertThat(s.get("quoteId").asText()).isNotEqualTo(old);
+        }
+    }
+
+    private String sharing(String unit, String fundingId) {
+        String qid = VoucherTestSupport.newQuoteId("shr");
+        VoucherQuoteEntity q = VoucherTestSupport.fundedQuote(qid, 1000, fundingId);
+        q.setChargedAmount(100);
+        q.setUnit(unit);
+        q.setLifecycleState(VoucherLifecycleState.ISSUED);
+        voucherQuoteJpaRepository.saveAndFlush(q);
+        return qid;
     }
 
     @Test
@@ -198,10 +257,230 @@ class VoucherReconciliationIT extends AbstractVoucherDurableIT {
         assertThat(get(PATH + "?limit=0", "admin-it", "it-admin-password").getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(get(PATH + "?stuckAfterSeconds=1", "admin-it", "it-admin-password").getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
+        // GET only: the same path written to by this identity falls to the ADMIN rule.
+        assertThat(send(HttpMethod.POST, PATH, "reconciliation-it", "it-recon-password").getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
     }
 
+    private ResponseEntity<String> send(HttpMethod method, String path, String user, String pass) {
+        return send(method, path, user, pass, "{}");
+    }
+
+    private ResponseEntity<String> send(HttpMethod method, String path, String user, String pass, String json) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBasicAuth(user, pass, StandardCharsets.UTF_8);
+        headers.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        try {
+            return rest.exchange("http://localhost:" + port + path, method, new HttpEntity<>(json, headers), String.class);
+        } catch (HttpStatusCodeException e) {
+            return ResponseEntity.status(e.getStatusCode()).body(e.getResponseBodyAsString());
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // ADR 0019: stuck detail, write-off and reinstate
+    // ---------------------------------------------------------------
+
+    private static final String WRITER = "reconciliation-writer-it";
+    private static final String WRITER_PW = "it-writer-password";
+    private static final String REASON = "Customer never claimed; checked with the merchant.";
+
+    /** A FUNDED quote paid by a customer payment, last touched {@code daysAgo} days ago. */
+    private String funded(String unit, long charged, int daysAgo, String eventId) {
+        String fid = VoucherTestSupport.newFundingId();
+        var f = VoucherTestSupport.customerPaymentFunding(fid, charged, "phoenixd-it", eventId);
+        f.setUnit(unit);
+        voucherFundingJpaRepository.saveAndFlush(f);
+        String qid = VoucherTestSupport.newQuoteId("wo");
+        VoucherQuoteEntity q = VoucherTestSupport.fundedQuote(qid, charged * 10, fid);
+        q.setChargedAmount(charged);
+        q.setUnit(unit);
+        voucherQuoteJpaRepository.saveAndFlush(q);
+        age(qid, daysAgo);
+        return qid;
+    }
+
+    private void age(String qid, int daysAgo) {
+        jdbc.update("UPDATE voucher_quote SET updated_at = ? WHERE quote_id = ?",
+                java.sql.Timestamp.from(Instant.now().minusSeconds(daysAgo * 86_400L)), qid);
+    }
+
+    private String state(String qid) {
+        return jdbc.queryForObject("SELECT lifecycle_state FROM voucher_quote WHERE quote_id = ?", String.class, qid);
+    }
+
+    private java.sql.Timestamp updatedAt(String qid) {
+        return jdbc.queryForObject("SELECT updated_at FROM voucher_quote WHERE quote_id = ?", java.sql.Timestamp.class, qid);
+    }
+
+    private static String body(String reason, long expected) throws Exception {
+        return MAPPER.writeValueAsString(java.util.Map.of("actor", "npub1operatorit", "reason", reason, "expectedCharged", expected));
+    }
+
+    private ResponseEntity<String> writeOff(String qid, String reason, long expected) throws Exception {
+        return send(HttpMethod.POST, PATH + "/" + qid + "/write-off", WRITER, WRITER_PW, body(reason, expected));
+    }
+
+    private ResponseEntity<String> reinstate(String qid, String reason, long expected) throws Exception {
+        return send(HttpMethod.POST, PATH + "/" + qid + "/reinstate", WRITER, WRITER_PW, body(reason, expected));
+    }
+
+    private static JsonNode row(JsonNode list, String qid) {
+        for (JsonNode s : list) {
+            if (s.get("quoteId").asText().equals(qid)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    @Test
+    void aStuckQuoteCarriesItsPaymentDetailAndEveryStuckQuoteIsGrouped() throws Exception {
+        String u = unit();
+        String event = "evt-" + UUID.randomUUID();
+        String a = funded(u, 30, 40, event);
+        funded(u, 20, 40, "evt-" + UUID.randomUUID());
+        // The list is cut at the limit; the groups never are.
+        JsonNode body = read("reconciliation-it", "it-recon-password");
+        JsonNode s = row(body.get("stuck"), a);
+        assertThat(s).isNotNull();
+        assertThat(s.get("provider").asText()).isEqualTo("phoenixd-it");
+        assertThat(s.get("paymentRef").asText()).isEqualTo(event);
+        assertThat(s.get("voucherType").asText()).isNotBlank();
+        assertThat(s.has("fee")).isTrue();
+        assertThat(Instant.parse(s.get("createdAt").asText())).isBefore(Instant.now());
+        assertThat(body.get("writeOffMinAgeSeconds").asLong()).isEqualTo(30L * 86_400);
+
+        JsonNode cut = MAPPER.readTree(get(PATH + "?limit=1", "reconciliation-it", "it-recon-password").getBody());
+        long n = 0;
+        long charged = 0;
+        for (JsonNode g : cut.get("stuckGroups")) {
+            if (g.get("unit").asText().equals(u)) {
+                assertThat(g.get("state").asText()).isEqualTo("FUNDED");
+                n += g.get("count").asLong();
+                charged += g.get("charged").asLong();
+            }
+        }
+        assertThat(n).isEqualTo(2);
+        assertThat(charged).isEqualTo(50);
+    }
+
+    @Test
+    void aLongStuckQuoteIsWrittenOffAndReinstatedWithItsAgeKept() throws Exception {
+        String u = unit();
+        String q = funded(u, 30, 40, "evt-" + UUID.randomUUID());
+        java.sql.Timestamp before = updatedAt(q);
+
+        ResponseEntity<String> off = writeOff(q, REASON, 30);
+        assertThat(off.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(MAPPER.readTree(off.getBody()).get("state").asText()).isEqualTo("FAILED");
+        assertThat(state(q)).isEqualTo("FAILED");
+        assertThat(updatedAt(q)).as("triage does not reset the age").isEqualTo(before);
+
+        JsonNode read = read("reconciliation-it", "it-recon-password");
+        assertThat(row(read.get("stuck"), q)).as("no longer stuck").isNull();
+        JsonNode w = row(read.get("writtenOff"), q);
+        assertThat(w).isNotNull();
+        assertThat(w.get("actor").asText()).isEqualTo("npub1operatorit");
+        assertThat(w.get("reason").asText()).isEqualTo(REASON);
+        assertThat(w.get("charged").asLong()).isEqualTo(30);
+
+        assertThat(writeOff(q, REASON, 30).getStatusCode()).as("twice is refused").isEqualTo(HttpStatus.CONFLICT);
+
+        ResponseEntity<String> back = reinstate(q, "Customer came back to the shop with the receipt.", 30);
+        assertThat(back.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(state(q)).isEqualTo("FUNDED");
+        assertThat(updatedAt(q)).isEqualTo(before);
+        JsonNode again = read("reconciliation-it", "it-recon-password");
+        assertThat(row(again.get("writtenOff"), q)).isNull();
+        assertThat(row(again.get("stuck"), q)).as("stuck again, with its true age").isNotNull();
+        assertThat(reinstate(q, REASON, 30).getStatusCode()).as("reinstate twice is refused").isEqualTo(HttpStatus.CONFLICT);
+
+        assertThat(jdbc.queryForList("SELECT action FROM voucher_quote_write_off WHERE quote_id = ? ORDER BY id", String.class, q))
+                .containsExactly("WRITE_OFF", "REINSTATE");
+    }
+
+    @Test
+    void onlyALongStuckFundedQuoteForTheConfirmedAmountCanBeWrittenOff() throws Exception {
+        String u = unit();
+        String recent = funded(u, 30, 2, "evt-" + UUID.randomUUID());
+        ResponseEntity<String> tooRecent = writeOff(recent, REASON, 30);
+        assertThat(tooRecent.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        JsonNode tr = MAPPER.readTree(tooRecent.getBody());
+        assertThat(tr.get("error").asText()).isEqualTo("too_recent");
+        assertThat(Instant.parse(tr.get("eligibleAt").asText())).isAfter(Instant.now().plusSeconds(27L * 86_400));
+
+        String old = funded(u, 30, 40, "evt-" + UUID.randomUUID());
+        ResponseEntity<String> wrong = writeOff(old, REASON, 31);
+        assertThat(wrong.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(MAPPER.readTree(wrong.getBody()).get("error").asText()).isEqualTo("amount_mismatch");
+        assertThat(state(old)).isEqualTo("FUNDED");
+
+        String unfunded = VoucherTestSupport.newQuoteId("wo");
+        voucherQuoteJpaRepository.saveAndFlush(unitQuote(unfunded, u));
+        age(unfunded, 40);
+        ResponseEntity<String> nothingPaid = writeOff(unfunded, REASON, 0);
+        assertThat(nothingPaid.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(MAPPER.readTree(nothingPaid.getBody()).get("error").asText()).isEqualTo("not_eligible");
+        assertThat(MAPPER.readTree(nothingPaid.getBody()).get("state").asText()).isEqualTo("UNFUNDED");
+
+        String issued = issued(u, 10, 10L, u);
+        age(issued, 40);
+        assertThat(writeOff(issued, REASON, 10).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(state(issued)).isEqualTo("ISSUED");
+
+        assertThat(writeOff("no-such-quote-" + UUID.randomUUID().toString().substring(0, 8), REASON, 1).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(writeOff(old, "too short", 30).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(send(HttpMethod.POST, PATH + "/" + old + "/write-off", WRITER, WRITER_PW,
+                "{\"reason\":\"" + REASON + "\",\"expectedCharged\":30}").getStatusCode())
+                .as("no actor").isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(state(old)).isEqualTo("FUNDED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM voucher_quote_write_off WHERE quote_id IN (?, ?, ?, ?)",
+                Long.class, recent, old, unfunded, issued)).as("no refused attempt is logged as a change").isZero();
+    }
+
+    @Test
+    void aQuoteFailedByAnythingElseIsNeverReinstated() throws Exception {
+        String u = unit();
+        String q = funded(u, 30, 40, "evt-" + UUID.randomUUID());
+        jdbc.update("UPDATE voucher_quote SET lifecycle_state = 'FAILED' WHERE quote_id = ?", q);
+        ResponseEntity<String> r = reinstate(q, REASON, 30);
+        assertThat(r.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(MAPPER.readTree(r.getBody()).get("error").asText()).isEqualTo("not_eligible");
+        assertThat(state(q)).isEqualTo("FAILED");
+        assertThat(row(read("reconciliation-it", "it-recon-password").get("writtenOff"), q)).isNull();
+    }
+
+    @Test
+    void eachIdentityReachesItsOwnPathsOnly() throws Exception {
+        String u = unit();
+        String q = funded(u, 30, 40, "evt-" + UUID.randomUUID());
+        String path = PATH + "/" + q + "/write-off";
+        String json = body(REASON, 30);
+        assertThat(send(HttpMethod.POST, path, "reconciliation-it", "it-recon-password", json).getStatusCode())
+                .as("the reader cannot write").isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(get(PATH, WRITER, WRITER_PW).getStatusCode()).as("the writer cannot read").isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(get("/admin/melt-sagas", WRITER, WRITER_PW).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(send(HttpMethod.POST, "/admin/melt-sagas", WRITER, WRITER_PW, json).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        assertThat(send(HttpMethod.PUT, path, WRITER, WRITER_PW, json).getStatusCode()).as("POST only").isEqualTo(HttpStatus.FORBIDDEN);
+        HttpHeaders anon = new HttpHeaders();
+        anon.setContentType(org.springframework.http.MediaType.APPLICATION_JSON);
+        try {
+            rest.exchange("http://localhost:" + port + path, HttpMethod.POST, new HttpEntity<>(json, anon), String.class);
+            throw new AssertionError("anonymous write was accepted");
+        } catch (HttpStatusCodeException e) {
+            assertThat(e.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        assertThat(state(q)).isEqualTo("FUNDED");
+        assertThat(send(HttpMethod.POST, path, "admin-it", "it-admin-password", json).getStatusCode())
+                .as("an operator may").isEqualTo(HttpStatus.OK);
+        assertThat(state(q)).isEqualTo("FAILED");
+    }
+
+    /** At the largest limit, so rows seeded by other ITs in the shared database cannot push ours off the list. */
     private JsonNode read(String user, String pass) throws Exception {
-        ResponseEntity<String> r = get(PATH, user, pass);
+        ResponseEntity<String> r = get(PATH + "?limit=1000", user, pass);
         assertThat(r.getStatusCode()).isEqualTo(HttpStatus.OK);
         return MAPPER.readTree(r.getBody());
     }
