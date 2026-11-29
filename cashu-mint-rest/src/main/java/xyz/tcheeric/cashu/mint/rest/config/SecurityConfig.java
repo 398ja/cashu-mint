@@ -63,6 +63,16 @@ public class SecurityConfig {
                 .csrf(csrf -> csrf.disable())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authz -> authz
+                        // imani-support-agent ADR 0018: the reconciliation read. Its own identity
+                        // reads this and nothing else; an operator may read it too. Before the
+                        // broader /admin/** rule, which would otherwise shadow it.
+                        .requestMatchers(HttpMethod.GET, "/admin/reconciliation/**")
+                        .hasAnyRole(RECONCILIATION_READER_ROLE, "ADMIN")
+                        // ADR 0019: write off or reinstate one voucher quote. The writer identity
+                        // reaches these two paths, by POST, and nothing else; the reader cannot.
+                        .requestMatchers(HttpMethod.POST, "/admin/reconciliation/vouchers/*/write-off",
+                                "/admin/reconciliation/vouchers/*/reinstate")
+                        .hasAnyRole(RECONCILIATION_WRITER_ROLE, "ADMIN")
                         // Spec 002 T311: /admin/** requires the admin role.
                         .requestMatchers("/admin/**").hasRole("ADMIN")
                         // Spec 035: the voucher provenance lookup is a public
@@ -103,13 +113,62 @@ public class SecurityConfig {
             @Value("${cashu.mint.admin.username:admin}") String username,
             @Value("${cashu.mint.admin.password:}") String password,
             @Value("${cashu.mint.issuance-reader.username:issuance-reader}") String readerUsername,
-            @Value("${cashu.mint.issuance-reader.password:}") String readerPassword) {
+            @Value("${cashu.mint.issuance-reader.password:}") String readerPassword,
+            @Value("${cashu.mint.reconciliation.username:reconciliation}") String reconUsername,
+            @Value("${cashu.mint.reconciliation.password:}") String reconPassword,
+            @Value("${cashu.mint.reconciliation.writer-username:reconciliation-writer}") String writerUsername,
+            @Value("${cashu.mint.reconciliation.writer-password:}") String writerPassword) {
         InMemoryUserDetailsManager users = adminUsers(username, password);
         UserDetails reader = issuanceReader(readerUsername, readerPassword, username);
         if (reader != null) {
             users.createUser(reader);
         }
+        UserDetails recon = reconciliationReader(reconUsername, reconPassword, username, readerUsername);
+        if (recon != null) {
+            users.createUser(recon);
+        }
+        UserDetails writer = reconciliationWriter(writerUsername, writerPassword,
+                new java.util.HashSet<>(java.util.Arrays.asList(username, readerUsername, reconUsername)));
+        if (writer != null) {
+            users.createUser(writer);
+        }
         return users;
+    }
+
+    /** Role of the support console's write-off identity (ADR 0019): two POST paths, nothing else. */
+    static final String RECONCILIATION_WRITER_ROLE = "RECONCILIATION_WRITER";
+
+    /** The write-off identity, or null when no password is set. Never shares another user's name. */
+    static UserDetails reconciliationWriter(String username, String password, java.util.Set<String> taken) {
+        if (password == null || password.isBlank()) {
+            return null;
+        }
+        if (username == null || username.isBlank() || taken.contains(username)) {
+            throw new IllegalStateException("cashu.mint.reconciliation.writer-username must be set and differ "
+                    + "from the admin, issuance-reader and reconciliation usernames");
+        }
+        String stored = password.startsWith("{") ? password : "{noop}" + password;
+        log.info("Reconciliation writer auth wired: username='{}'", username);
+        return User.withUsername(username).password(stored).roles(RECONCILIATION_WRITER_ROLE).build();
+    }
+
+    /** Role of the support console's identity: reads /admin/reconciliation/**, nothing else. */
+    static final String RECONCILIATION_READER_ROLE = "RECONCILIATION_READER";
+
+    /** The reconciliation identity, or null when no password is set. Never shares another user's name. */
+    static UserDetails reconciliationReader(String username, String password, String adminUsername,
+                                            String issuanceReaderUsername) {
+        if (password == null || password.isBlank()) {
+            return null;
+        }
+        if (username == null || username.isBlank() || username.equals(adminUsername)
+                || username.equals(issuanceReaderUsername)) {
+            throw new IllegalStateException("cashu.mint.reconciliation.username must be set and differ "
+                    + "from the admin and issuance-reader usernames");
+        }
+        String stored = password.startsWith("{") ? password : "{noop}" + password;
+        log.info("Reconciliation reader auth wired: username='{}'", username);
+        return User.withUsername(username).password(stored).roles(RECONCILIATION_READER_ROLE).build();
     }
 
     /** Role of the gateway's service identity: reads voucher issuance records, nothing else. */
