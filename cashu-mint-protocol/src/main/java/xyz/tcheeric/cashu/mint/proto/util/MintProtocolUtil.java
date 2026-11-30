@@ -59,12 +59,17 @@ public final class MintProtocolUtil {
      */
     static final java.time.Duration KEYSET_CACHE_TTL = java.time.Duration.ofSeconds(30);
 
+    /** Test-only clock offset, so expiry can be exercised without sleeping 30 s. Always 0 in production. */
+    static final java.util.concurrent.atomic.AtomicLong KEYSET_CACHE_CLOCK_SKEW_NANOS =
+            new java.util.concurrent.atomic.AtomicLong();
+
     private record KeySetCacheKey(Object client, String keySetId) {}
 
     private static final com.github.benmanes.caffeine.cache.Cache<KeySetCacheKey, KeySetEntity> KEYSET_CACHE =
             com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
                     .maximumSize(1_024)
                     .expireAfterWrite(KEYSET_CACHE_TTL)
+                    .ticker(() -> System.nanoTime() + KEYSET_CACHE_CLOCK_SKEW_NANOS.get())
                     .build();
 
     /** Resolve a keyset through the cache. Null when the vault does not know it. */

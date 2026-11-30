@@ -126,6 +126,42 @@ class MintProtocolUtilKeySetCacheTest {
     Mockito.verify(second, Mockito.times(1)).getByKeySetId(keySetId);
   }
 
+  /**
+   * The accepted cost of the cache, pinned: archiving a keyset stops new signing once the TTL
+   * has passed, without a restart. A regression that cached forever (or keyed so the entry
+   * never expires) would let a retired keyset keep issuing.
+   */
+  @Test
+  void archivalTakesEffectOnceTheTtlPasses() throws CashuErrorException {
+    String keySetId = uniqueKeySetId();
+    KeySetEntity active = keySet(false);
+    KeySetEntity archived = new KeySetEntity();
+    archived.setId(active.getId());
+    archived.setArchived(true);
+    KeySetVaultClient client = Mockito.mock(KeySetVaultClient.class);
+    Mockito.when(client.getByKeySetId(keySetId)).thenReturn(active, archived);
+    KeyVault keyVault = keyVaultFor(active);
+
+    try (MockedStatic<VaultClientFactory> factory = Mockito.mockStatic(VaultClientFactory.class)) {
+      factory.when(VaultClientFactory::keySetClient).thenReturn(client);
+      factory.when(VaultClientFactory::keyVault).thenReturn(keyVault);
+
+      assertNotNull(MintProtocolUtil.getPrivateKeyForSigning(keySetId, 1, new Mint()));
+      // Archived in the vault meanwhile; within the TTL the cached answer still signs.
+      assertNotNull(MintProtocolUtil.getPrivateKeyForSigning(keySetId, 1, new Mint()));
+
+      MintProtocolUtil.KEYSET_CACHE_CLOCK_SKEW_NANOS.addAndGet(
+          MintProtocolUtil.KEYSET_CACHE_TTL.plusSeconds(1).toNanos());
+      CashuErrorException thrown =
+          assertThrows(
+              CashuErrorException.class,
+              () -> MintProtocolUtil.getPrivateKeyForSigning(keySetId, 1, new Mint()));
+      assertEquals("keyset_inactive", thrown.getErrorCode().name());
+    } finally {
+      MintProtocolUtil.KEYSET_CACHE_CLOCK_SKEW_NANOS.set(0);
+    }
+  }
+
   @Test
   void theTtlIsBoundedForArchival() {
     assertEquals(30, MintProtocolUtil.KEYSET_CACHE_TTL.toSeconds(),
