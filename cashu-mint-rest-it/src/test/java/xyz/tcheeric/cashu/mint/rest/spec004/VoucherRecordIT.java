@@ -180,6 +180,37 @@ class VoucherRecordIT extends AbstractVoucherDurableIT {
         assertThat(get(PATH + bound, READER, READER_PW).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
+    // A voucher signed outside the quote flow, known only to the redemption ledger, still answers its cap and claims.
+    @Test
+    void aVoucherKnownOnlyToTheLedgerAnswersItsRedemption() throws Exception {
+        String vid = UUID.randomUUID().toString();
+        redeemed(vid);
+        ResponseEntity<String> r = get(PATH + vid, READER, READER_PW);
+        assertThat(r.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode b = MAPPER.readTree(r.getBody());
+        assertThat(b.get("matched_on").asText()).isEqualTo("redemption");
+        assertThat(b.get("quote").isNull()).isTrue();
+        assertThat(b.get("funding").isNull()).isTrue();
+        assertThat(b.get("issuance").isNull()).isTrue();
+        assertThat(b.get("redemption").get("redeemed_sats").asLong()).isEqualTo(40);
+        assertThat(b.get("claims")).hasSize(1);
+        assertThat(b.get("write_offs")).isEmpty();
+    }
+
+    // An upper-case UUID finds the lower-case quote, and a ledger row stored upper-case is found too.
+    @Test
+    void anUpperCaseUuidResolves() throws Exception {
+        String vid = UUID.randomUUID().toString();
+        String qid = issuedQuote(vid, "evt-" + UUID.randomUUID());
+        redeemed(vid.toUpperCase(java.util.Locale.ROOT));
+        JsonNode b = MAPPER.readTree(get(PATH + vid.toUpperCase(java.util.Locale.ROOT), READER, READER_PW).getBody());
+        assertThat(b.get("matched_on").asText()).isEqualTo("voucher_id");
+        assertThat(b.get("voucher_id").asText()).isEqualTo(vid);
+        assertThat(b.get("quote").get("quote_id").asText()).isEqualTo(qid);
+        assertThat(b.get("redemption").get("cap_sats").asLong()).isEqualTo(100);
+        assertThat(b.get("claims")).hasSize(1);
+    }
+
     // Unknown, malformed and hostile ids: 404, 400, never a 500 or a match.
     @Test
     void adversarialIdsAreRefusedOrNotFound() {

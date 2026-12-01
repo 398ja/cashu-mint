@@ -18,9 +18,13 @@ import com.fasterxml.jackson.databind.annotation.JsonNaming;
  */
 public interface VoucherRecordLookup {
 
-    /** Which column the id was found in: {@code voucher_id}, or {@code quote_id} for quotes older than V20261119_002. */
+    /**
+     * Where the id was found: {@code voucher_id}, {@code quote_id} for quotes older than V20261119_002, or
+     * {@code redemption} when no quote knows it and only the redemption ledger does (quote, funding and
+     * issuance are then null).
+     */
     enum MatchedOn {
-        VOUCHER_ID("voucher_id"), QUOTE_ID("quote_id");
+        VOUCHER_ID("voucher_id"), QUOTE_ID("quote_id"), REDEMPTION("redemption");
 
         private final String wireName;
 
@@ -50,6 +54,11 @@ public interface VoucherRecordLookup {
                    Instant createdAt) {
     }
 
+    /**
+     * When the quote was issued. {@code issuanceId} echoes the voucher id answered for: the issuance id is
+     * the UUID inside the signed voucher secret, the same id, and {@code voucher_issuance.issuance_id}
+     * was dropped in V20260601_005. It is not a separate identifier.
+     */
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     record Issuance(String issuanceId, Instant issuedAt) {
     }

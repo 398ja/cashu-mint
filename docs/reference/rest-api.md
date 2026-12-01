@@ -272,7 +272,10 @@ HTTP Basic as ADMIN or the `cashu.mint.reconciliation.username` reader; the reco
 `funding`, `issuance` and `redemption` may be `null`; `claims` and `write_offs` may be `[]`. Never a
 token, outputs, signatures, customer id, request hash or idempotency key. `404 {"error":"not_found"}`
 for an unknown id, `400 {"error":"bad_voucher_id"}` unless the id is 1 to 64 printable non-space
-ASCII characters.
+ASCII characters. Some malformed ids (an encoded `/`, `;` or `%`) are refused earlier by the servlet
+firewall, with a `400` whose body is not JSON. A UUID is matched case-insensitively. A voucher known
+only to the redemption ledger (signed outside the mint's quote flow) answers `matched_on: "redemption"`
+with `quote`, `funding` and `issuance` `null`. `issuance.issuance_id` is the voucher id itself.
 
 ## WebSocket Subscriptions (NUT-17)
 
