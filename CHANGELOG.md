@@ -4,6 +4,12 @@ All notable changes to the Cashu Mint will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `GET /admin/reconciliation/vouchers/by-voucher/{voucherId}`: quote, funding, issuance, redemption,
+  claims and write-offs of one voucher for the support console, under the reconciliation reader
+  identity (imani-support-agent ADR 0021, ticket 66).
+
 ## [0.50.1] - 2026-11-28
 
 ### Performance

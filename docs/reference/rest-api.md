@@ -247,6 +247,33 @@ Sample response:
 }
 ```
 
+## Support console (admin)
+
+### `GET /admin/reconciliation/vouchers/by-voucher/{voucherId}`
+
+Everything the mint knows about one voucher, for the support console (imani-support-agent ADR 0021).
+HTTP Basic as ADMIN or the `cashu.mint.reconciliation.username` reader; the reconciliation writer gets
+`403`. GET only. The id is matched on `voucher_quote.voucher_id`, then, for quotes without one (before
+`V20261119_002`), on `quote_id`.
+
+```json
+{
+  "voucher_id": "...", "matched_on": "voucher_id", "read_at": "2026-12-01T15:00:00Z",
+  "quote": { "quote_id": "...", "voucher_type": "...", "unit": "sat", "face_value": 1000,
+             "charged_amount": 100, "fee": 0, "lifecycle_state": "ISSUED", "created_at": "...", "updated_at": "..." },
+  "funding": { "funding_id": "...", "provider": "phoenixd", "payment_reference": "...", "amount": 100, "unit": "sat", "created_at": "..." },
+  "issuance": { "issuance_id": "...", "issued_at": "..." },
+  "redemption": { "cap_sats": 100, "redeemed_sats": 40, "overspent": false, "updated_at": "..." },
+  "claims": [ { "sats": 40, "state": "CLAIMED", "created_at": "...", "updated_at": "..." } ],
+  "write_offs": [ { "action": "WRITE_OFF", "actor": "npub...", "reason": "...", "at": "..." } ]
+}
+```
+
+`funding`, `issuance` and `redemption` may be `null`; `claims` and `write_offs` may be `[]`. Never a
+token, outputs, signatures, customer id, request hash or idempotency key. `404 {"error":"not_found"}`
+for an unknown id, `400 {"error":"bad_voucher_id"}` unless the id is 1 to 64 printable non-space
+ASCII characters.
+
 ## WebSocket Subscriptions (NUT-17)
 
 ### `ws://localhost:7777/v1/ws`
