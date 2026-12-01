@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -209,6 +211,54 @@ class VoucherRecordIT extends AbstractVoucherDurableIT {
         assertThat(b.get("quote").get("quote_id").asText()).isEqualTo(qid);
         assertThat(b.get("redemption").get("cap_sats").asLong()).isEqualTo(100);
         assertThat(b.get("claims")).hasSize(1);
+    }
+
+    // A ledger row stored in mixed case is found by the lower, upper and a different mixed spelling.
+    @Test
+    void aMixedCaseLedgerRowIsFoundByAnySpelling() throws Exception {
+        String vid = UUID.randomUUID().toString();
+        redeemed(alternatingCase(vid, 0));
+        for (String spelling : List.of(vid, vid.toUpperCase(Locale.ROOT), alternatingCase(vid, 1))) {
+            ResponseEntity<String> r = get(PATH + spelling, READER, READER_PW);
+            assertThat(r.getStatusCode()).as(spelling).isEqualTo(HttpStatus.OK);
+            JsonNode b = MAPPER.readTree(r.getBody());
+            assertThat(b.get("matched_on").asText()).isEqualTo("redemption");
+            assertThat(b.get("redemption").get("redeemed_sats").asLong()).isEqualTo(40);
+            assertThat(b.get("claims")).hasSize(1);
+        }
+    }
+
+    // The ledger read is served by lower(voucher_id) expression indexes, and the planner uses them.
+    @Test
+    void theLedgerHasLowerVoucherIdIndexesAndTheReadUsesThem() {
+        for (String index : List.of("ix_voucher_redemption_lower_voucher", "ix_voucher_redemption_claim_lower_voucher")) {
+            String def = jdbc.queryForObject("SELECT indexdef FROM pg_indexes WHERE indexname = ?", String.class, index);
+            assertThat(def).contains("lower((voucher_id)::text)");
+        }
+        String plan = jdbc.execute((java.sql.Connection c) -> {
+            try (var st = c.createStatement()) {
+                st.execute("SET enable_seqscan = off");
+                StringBuilder out = new StringBuilder();
+                try (var rs = st.executeQuery("EXPLAIN SELECT 1 FROM voucher_redemption_claim WHERE lower(voucher_id) = 'x'")) {
+                    while (rs.next()) {
+                        out.append(rs.getString(1)).append('\n');
+                    }
+                }
+                st.execute("RESET enable_seqscan");
+                return out.toString();
+            }
+        });
+        assertThat(plan).contains("ix_voucher_redemption_claim_lower_voucher");
+    }
+
+    /** {@code id} with letters alternately upper and lower case, starting upper at {@code phase} 0. */
+    private static String alternatingCase(String id, int phase) {
+        StringBuilder out = new StringBuilder();
+        int letter = phase;
+        for (char ch : id.toCharArray()) {
+            out.append(Character.isLetter(ch) && letter++ % 2 == 0 ? Character.toUpperCase(ch) : ch);
+        }
+        return out.toString();
     }
 
     // Unknown, malformed and hostile ids: 404, 400, never a 500 or a match.

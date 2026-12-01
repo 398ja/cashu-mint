@@ -36,7 +36,9 @@ import xyz.tcheeric.cashu.mint.proto.ports.VoucherRecordLookup;
  * <p>A UUID is matched in lower case: {@code VoucherMintQuoteTask} stores {@code voucher_quote.voucher_id}
  * lower-cased, so the unique index serves it. The redemption ledger ({@code VoucherRedemptionLedgerAdapter},
  * fed by {@code VoucherRedemptionCap.claim} with {@code VoucherTerms.voucherId()}) keys rows by the id in
- * the signed voucher secret as written, unnormalised, so it is tried in each likely spelling.
+ * the signed voucher secret as written, unnormalised, so a UUID is matched there with
+ * {@code lower(voucher_id) = ?}, served by the expression indexes of V20261201_001. Any spelling finds rows
+ * stored in any case. Any other id is matched exactly.
  *
  * <p>The ledger is written for any voucher a trusted signer issued, whether or not the mint ever held a
  * quote for it (a stall-issued voucher, for one). When no quote matches but the ledger knows the id, the
@@ -76,15 +78,17 @@ public class VoucherRecordReader implements VoucherRecordLookup {
 
     private static final String ISSUANCE = "SELECT i.issued_at FROM voucher_issuance i WHERE i.voucher_quote_id = ?";
 
-    private static final String REDEMPTION = """
-            SELECT r.cap_sats, r.redeemed_sats, r.overspent, r.updated_at FROM voucher_redemption r
-             WHERE r.voucher_id IN (?, ?, ?) ORDER BY r.updated_at DESC LIMIT 1
-            """;
+    private static final String REDEMPTION_COLUMNS =
+            "SELECT r.cap_sats, r.redeemed_sats, r.overspent, r.updated_at FROM voucher_redemption r WHERE ";
+    private static final String REDEMPTION_ORDER = " ORDER BY r.updated_at DESC LIMIT 1";
+    static final String REDEMPTION_EXACT = REDEMPTION_COLUMNS + "r.voucher_id = ?" + REDEMPTION_ORDER;
+    static final String REDEMPTION_ANY_CASE = REDEMPTION_COLUMNS + "lower(r.voucher_id) = ?" + REDEMPTION_ORDER;
 
-    private static final String CLAIMS = """
-            SELECT c.sats, c.state, c.created_at, c.updated_at FROM voucher_redemption_claim c
-             WHERE c.voucher_id IN (?, ?, ?) ORDER BY c.created_at, c.request_fingerprint
-            """;
+    private static final String CLAIMS_COLUMNS =
+            "SELECT c.sats, c.state, c.created_at, c.updated_at FROM voucher_redemption_claim c WHERE ";
+    private static final String CLAIMS_ORDER = " ORDER BY c.created_at, c.request_fingerprint";
+    static final String CLAIMS_EXACT = CLAIMS_COLUMNS + "c.voucher_id = ?" + CLAIMS_ORDER;
+    static final String CLAIMS_ANY_CASE = CLAIMS_COLUMNS + "lower(c.voucher_id) = ?" + CLAIMS_ORDER;
 
     private static final String WRITE_OFFS = """
             SELECT w.action, w.actor, w.reason, w.at FROM voucher_quote_write_off w WHERE w.quote_id = ? ORDER BY w.id
@@ -130,16 +134,11 @@ public class VoucherRecordReader implements VoucherRecordLookup {
 
     /** A UUID in lower case, as the mint stores it on the quote; any other id exactly as given. */
     static String canonical(String voucherId) {
-        return UUID_SHAPE.matcher(voucherId).matches() ? voucherId.toLowerCase(Locale.ROOT) : voucherId;
+        return isUuid(voucherId) ? voucherId.toLowerCase(Locale.ROOT) : voucherId;
     }
 
-    /**
-     * The spellings the redemption ledger may hold for {@code voucherId}. The ledger keys rows by the id
-     * inside the signed secret, unnormalised, so lower, upper and as-given are all tried; each is an
-     * equality, served by the primary key and {@code ix_voucher_redemption_claim_voucher}.
-     */
-    private static Object[] ledgerSpellings(String voucherId) {
-        return new Object[] {voucherId, voucherId.toLowerCase(Locale.ROOT), voucherId.toUpperCase(Locale.ROOT)};
+    private static boolean isUuid(String voucherId) {
+        return UUID_SHAPE.matcher(voucherId).matches();
     }
 
     private VoucherRecord withQuote(String voucherId, MatchedQuote m) {
@@ -166,12 +165,14 @@ public class VoucherRecordReader implements VoucherRecordLookup {
     }
 
     private Redemption redemption(String voucherId) {
-        return first(jdbc.query(REDEMPTION, VoucherRecordReader::redemption, ledgerSpellings(voucherId)));
+        String sql = isUuid(voucherId) ? REDEMPTION_ANY_CASE : REDEMPTION_EXACT;
+        return first(jdbc.query(sql, VoucherRecordReader::redemption, voucherId));
     }
 
     private List<Claim> claims(String voucherId) {
-        return jdbc.query(CLAIMS, (rs, i) -> new Claim(rs.getLong("sats"), rs.getString("state"),
-                instant(rs, "created_at"), instant(rs, "updated_at")), ledgerSpellings(voucherId));
+        String sql = isUuid(voucherId) ? CLAIMS_ANY_CASE : CLAIMS_EXACT;
+        return jdbc.query(sql, (rs, i) -> new Claim(rs.getLong("sats"), rs.getString("state"),
+                instant(rs, "created_at"), instant(rs, "updated_at")), voucherId);
     }
 
     private record MatchedQuote(Quote quote, String fundingId, MatchedOn matchedOn) {
