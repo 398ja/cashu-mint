@@ -43,6 +43,49 @@ public final class MintProtocolUtil {
 
     private static final Logger log = LoggerFactory.getLogger(MintProtocolUtil.class);
 
+    /**
+     * Keyset lookups, by vault client and external keyset id, for {@link #KEYSET_CACHE_TTL}.
+     *
+     * <p>Every signed output resolved its keyset with an HTTP GET to the vault before fetching
+     * its key, so a coupon of five denominations paid five identical lookups. On staging
+     * (market day 2026-11-30, 200 customers) the mint saturated at about 8 mints/s at the ramp
+     * and finalisation waits reached 9.5 s, with ~15 vault calls per mint.
+     *
+     * <p>A keyset entity holds no secret: its id, unit and the archived flag. Private keys are
+     * NOT cached here and are still fetched per signature. The cost is that archiving a keyset
+     * takes up to the TTL to stop new signing with it (accepted 2026-11-30). Misses are not
+     * cached, so a keyset created after a lookup failed is found on the next call. Keyed on
+     * the client instance as well as the id, so a different vault client never shares answers.
+     */
+    static final java.time.Duration KEYSET_CACHE_TTL = java.time.Duration.ofSeconds(30);
+
+    /** Test-only clock offset, so expiry can be exercised without sleeping 30 s. Always 0 in production. */
+    static final java.util.concurrent.atomic.AtomicLong KEYSET_CACHE_CLOCK_SKEW_NANOS =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    private record KeySetCacheKey(Object client, String keySetId) {}
+
+    private static final com.github.benmanes.caffeine.cache.Cache<KeySetCacheKey, KeySetEntity> KEYSET_CACHE =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder()
+                    .maximumSize(1_024)
+                    .expireAfterWrite(KEYSET_CACHE_TTL)
+                    .ticker(() -> System.nanoTime() + KEYSET_CACHE_CLOCK_SKEW_NANOS.get())
+                    .build();
+
+    /** Resolve a keyset through the cache. Null when the vault does not know it. */
+    private static KeySetEntity cachedKeySet(KeySetVaultClient client, String keySetId) {
+        KeySetCacheKey key = new KeySetCacheKey(client, keySetId);
+        KeySetEntity cached = KEYSET_CACHE.getIfPresent(key);
+        if (cached != null) {
+            return cached;
+        }
+        KeySetEntity loaded = client.getByKeySetId(keySetId);
+        if (loaded != null && loaded.getId() != null) {
+            KEYSET_CACHE.put(key, loaded);
+        }
+        return loaded;
+    }
+
     private MintProtocolUtil() {
         // Utility class - prevent instantiation
     }
@@ -97,7 +140,7 @@ public final class MintProtocolUtil {
 
     private static KeySetEntity requireKeySet(@NonNull String keySetId) throws CashuErrorException {
         KeySetVaultClient keySetClient = VaultClientFactory.keySetClient();
-        KeySetEntity keySet = keySetClient.getByKeySetId(keySetId);
+        KeySetEntity keySet = cachedKeySet(keySetClient, keySetId);
         if (keySet == null || keySet.getId() == null) {
             throw new CashuErrorException(CashuErrorCode.keyset_not_found,
                     "Keyset " + keySetId + " is not known to this mint.");
@@ -120,7 +163,7 @@ public final class MintProtocolUtil {
             log.debug("Resolve private key: externalKeySetId={} amount={}", keySetId, amount);
         }
         xyz.tcheeric.cashu.vault.db.client.KeySetVaultClient ksc = xyz.tcheeric.cashu.vault.api.VaultClientFactory.keySetClient();
-        xyz.tcheeric.cashu.vault.db.model.KeySetEntity kse = ksc.getByKeySetId(keySetId);
+        xyz.tcheeric.cashu.vault.db.model.KeySetEntity kse = cachedKeySet(ksc, keySetId);
         if (kse == null || kse.getId() == null) {
             throw new CashuErrorException(CashuErrorCode.keyset_not_found);
         }
