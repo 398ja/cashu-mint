@@ -88,12 +88,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * becomes visible within a minute — because the cost of a miss is now one load
  * rather than hundreds.
  *
- * <h2>What is deliberately not cached</h2>
+ * <h2>Loads by id</h2>
  *
- * <p>{@link #load(UUID, boolean)} for a specific mint id is passed straight
- * through. It is not on the hot path (nothing in the keys/keysets endpoints
- * calls it), and caching per-id would add keys to this map for every id ever
- * asked about, including ones that do not exist.
+ * <p>{@link #load(UUID, boolean)} is cached too, per id and generation, bounded, and only
+ * when the load succeeds. It was once passed through as off the hot path, but every
+ * {@code POST /v1/mint} calls it.
  *
  * <h2>Holding key material in memory</h2>
  *
@@ -126,6 +125,9 @@ public class CachingMintLoadService implements MintLoadService {
      * only eviction that matters.
      */
     private final Cache<Boolean, List<Mint>> byArchive;
+
+    /** One mint by id and generation; see {@link #load(UUID, boolean)}. */
+    private final Cache<String, Mint> byId;
 
     private final AtomicLong hits = new AtomicLong();
     private final AtomicLong misses = new AtomicLong();
@@ -165,6 +167,10 @@ public class CachingMintLoadService implements MintLoadService {
         this.delegate = delegate;
         this.byArchive = Caffeine.newBuilder()
                 .expireAfterWrite(Duration.ofSeconds(ttlSeconds))
+                .build();
+        this.byId = Caffeine.newBuilder()
+                .expireAfterWrite(Duration.ofSeconds(ttlSeconds))
+                .maximumSize(64)
                 .build();
         log.info("keyset_cache_init delegate={} ttl_seconds={}",
                 delegate.getClass().getSimpleName(), ttlSeconds);
@@ -272,10 +278,29 @@ public class CachingMintLoadService implements MintLoadService {
         }
     }
 
-    /** Passed through; see the class javadoc for why this one is not cached. */
+    /**
+     * Cached per (id, generation), bounded, and only on success.
+     *
+     * <p>Every {@code POST /v1/mint} loads its mint by id ({@code MintTokensTask}), so this is
+     * on the issuance hot path: uncached it fetched the mint, its keysets and their keys from
+     * the vault for every sale. A failed load (an unknown id, or a mint whose archived flag does
+     * not match) throws before anything is stored, so unknown ids add no entries, and the size
+     * bound caps the map regardless. Same TTL and same immutability argument as the generations.
+     */
     @Override
     public Mint load(UUID mintId, boolean archive) throws CashuErrorException {
-        return delegate.load(mintId, archive);
+        String key = mintId + "|" + archive;
+        Mint cached = byId.getIfPresent(key);
+        if (cached != null) {
+            hits.incrementAndGet();
+            return cached;
+        }
+        misses.incrementAndGet();
+        Mint loaded = delegate.load(mintId, archive);
+        if (loaded != null) {
+            byId.put(key, loaded);
+        }
+        return loaded;
     }
 
     /**
@@ -288,6 +313,7 @@ public class CachingMintLoadService implements MintLoadService {
      */
     public void invalidate() {
         byArchive.invalidateAll();
+        byId.invalidateAll();
         log.info("keyset_cache_invalidated hits={} misses={}", hits.get(), misses.get());
     }
 

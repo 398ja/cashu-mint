@@ -70,6 +70,27 @@ public interface SignatureVaultService {
             throws CashuErrorException;
 
     /**
+     * Records every signature of one request, as {@link #store} would, pairing
+     * {@code messages.get(i)} with {@code signatures.get(i)}.
+     *
+     * <p>A durable vault writes them in one transaction: all are recorded or none are, and a
+     * request costs one write rather than one per output. The default stores them one at a time.
+     *
+     * @throws CashuErrorException {@code outputs_already_signed} when any of the blinded messages
+     *                             was signed before, or another code if storage fails
+     */
+    default void storeAll(java.util.List<BlindedMessage> messages, java.util.List<BlindSignature> signatures,
+                          SignatureSource source) throws CashuErrorException {
+        if (messages == null || signatures == null || messages.size() != signatures.size()) {
+            throw new CashuErrorException(xyz.tcheeric.cashu.common.nut00.CashuErrorCode.internal_error,
+                    "Signature batch store called with mismatched arguments");
+        }
+        for (int i = 0; i < messages.size(); i++) {
+            store(messages.get(i), signatures.get(i), source);
+        }
+    }
+
+    /**
      * Retrieves a previously stored blind signature for wallet recovery.
      *
      * <p>Looks up the signature using the blinded message as the key. Returns

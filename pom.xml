@@ -88,8 +88,10 @@
              not raw quote ids. 0.17.1's V13 is again the adapter service's own table.
              0.17.3 (payment-adapter#256): built on phoenixd-java 0.3.3, so the in-process
              PhoenixdGateway reads the /decodeinvoice payment hash. On 0.17.2 every RECEIVE quote
-             lookup failed as phoenixd_lookup_failed and the mint answered 500. -->
-        <payment-adapter.version>0.17.3</payment-adapter.version>
+             lookup failed as phoenixd_lookup_failed and the mint answered 500.
+             0.17.4 (payment-adapter#350): its clients share one HTTP transport, so a burst of
+             quote lookups reuses connections instead of opening one HttpClient per client. -->
+        <payment-adapter.version>0.17.4</payment-adapter.version>
         <!-- Own modules. Bound to the project version rather than written out, because a
              written-out value drifts: it sat at 0.38.4 while the project reached 0.39.0, and
              that was not latent. cashu-mint-rest-it takes cashu-mint-protocol transitively,
