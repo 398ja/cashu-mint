@@ -104,7 +104,12 @@ public class MintQuoteStatusTask extends InstrumentedTask<PostMintQuoteResponse>
         String requestedUnit = (unit == null || unit.isBlank()) ? null : unit;
         Gateway gateway = requestedUnit == null ? mintProtocolService.createGateway(method)
                 : mintProtocolService.createGateway(method, requestedUnit);
-        boolean paid = gateway.checkPaymentStatus(quoteId);
+        // A quote the mint's own row already records as paid or issued is not asked about again.
+        // Each gateway question is a round trip to the payment adapter, and the gateway polls this
+        // route for every sale; under a 300-customer staging burst those calls doubled the mint's
+        // POST /v1/mint p95. An unpaid row still asks, which is also how a payment whose webhook
+        // never arrived is reconciled.
+        boolean paid = resolved.knownPaid() || gateway.checkPaymentStatus(quoteId);
         String resolvedUnit = (requestedUnit != null) ? requestedUnit
                 : (resolved.unit() != null && !resolved.unit().isBlank() ? resolved.unit() : DEFAULT_UNIT);
         String state = resolved.state(paid);
@@ -112,7 +117,7 @@ public class MintQuoteStatusTask extends InstrumentedTask<PostMintQuoteResponse>
         PostMintQuoteResponse response = PostMintQuoteResponse.builder()
                 .quoteId(quoteId)
                 .pubkey(resolved.pubkey())
-                .request(gateway.getRequest(quoteId))
+                .request(cachedRequest(gateway))
                 .amount(clampToInt(resolved.amount()))
                 .unit(resolvedUnit)
                 .state(state)
@@ -123,9 +128,57 @@ public class MintQuoteStatusTask extends InstrumentedTask<PostMintQuoteResponse>
                 // Counted from the gateway's own creation time, the same base MintTask enforces
                 // expiry against. Not the row's: a gateway without one (cash) returns the
                 // seconds remaining, which only "now" turns into the right instant.
-                .expiry(QuoteExpiry.ofQuote(gateway, quoteId))
+                .expiry(cachedExpiry(gateway))
                 .build();
         return kind == Kind.VOUCHER ? new VoucherMintQuoteResponse(response, resolved.charged()) : response;
+    }
+
+    /** Quotes whose invoice and expiry are remembered, a bound on memory rather than a TTL. */
+    private static final int QUOTE_DETAILS_MAX = 10_000;
+
+    /** A quote's invoice and absolute expiry. Neither changes once the quote exists. */
+    private record QuoteDetails(String request, Integer expiry) { }
+
+    private static final java.util.Map<String, QuoteDetails> QUOTE_DETAILS =
+            java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, QuoteDetails> eldest) {
+                    return size() > QUOTE_DETAILS_MAX;
+                }
+            });
+
+    /** For tests: forget every remembered invoice and expiry. */
+    static void forgetQuoteDetails() {
+        QUOTE_DETAILS.clear();
+    }
+
+    private String cachedRequest(Gateway gateway) {
+        QuoteDetails known = QUOTE_DETAILS.get(key());
+        if (known != null && known.request() != null) {
+            return known.request();
+        }
+        String request = gateway.getRequest(quoteId);
+        if (request != null) {
+            QUOTE_DETAILS.merge(key(), new QuoteDetails(request, null),
+                    (old, added) -> new QuoteDetails(added.request(), old.expiry()));
+        }
+        return request;
+    }
+
+    private int cachedExpiry(Gateway gateway) {
+        QuoteDetails known = QUOTE_DETAILS.get(key());
+        if (known != null && known.expiry() != null) {
+            return known.expiry();
+        }
+        int expiry = QuoteExpiry.ofQuote(gateway, quoteId);
+        QUOTE_DETAILS.merge(key(), new QuoteDetails(null, expiry),
+                (old, added) -> new QuoteDetails(old.request(), added.expiry()));
+        return expiry;
+    }
+
+    /** Per method and quote, so two payment methods can never share an id's details. */
+    private String key() {
+        return method.name() + ':' + quoteId;
     }
 
     private ResolvedQuote resolveQuote() throws CashuErrorException {
@@ -216,6 +269,11 @@ public class MintQuoteStatusTask extends InstrumentedTask<PostMintQuoteResponse>
 
         static ResolvedQuote gatewayOnly() {
             return new ResolvedQuote(0L, 0L, null, null, null, null, null);
+        }
+
+        /** Whether the mint's own row already says the quote is paid or issued. */
+        boolean knownPaid() {
+            return isPaidOrIssued(lifecycle);
         }
 
         /** The wire state, falling back to the gateway's payment flag where the row is silent. */
