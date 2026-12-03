@@ -222,7 +222,10 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
         // (skipped silently) when the gateway can't return the timestamps;
         // the spec-041 ClientMintExpiryJob is the canonical gateway-side
         // authority either way.
-        try {
+        // The check only ever refuses an unpaid quote. One the webhook cache already holds as
+        // paid skips it, so a paid mint makes no payment-adapter calls for its expiry.
+        boolean paidPerWebhook = paymentStatusChecker != null && paymentStatusChecker.isPaid(quoteId);
+        if (!paidPerWebhook) try {
             Gateway expiryGateway = unit == null
                     ? mintProtocolService.createGateway(method)
                     : mintProtocolService.createGateway(method, unit);
@@ -357,38 +360,10 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
                         ? mintProtocolService.createGateway(method)
                         : mintProtocolService.createGateway(method, unit);
 
-                // Spec 041 REQ-MINT-3 (recovery contract): strict quote-expiry
-                // enforcement. The gateway returns the quote's TTL (seconds)
-                // and the durable quote carries its createdAt instant; compute
-                // the absolute expiry and reject `quote_expired` once we're
-                // past it. Without this, the gateway's ClientMintExpiryJob
-                // is the only authority — fine as a fallback but the mint
-                // shouldn't itself accept stale quotes.
-                try {
-                    Integer ttlSeconds = crossCheckGateway.getPaymentExpiry(quoteId);
-                    Instant createdAt = durableQuote.createdAt();
-                    if (ttlSeconds != null && ttlSeconds > 0 && createdAt != null) {
-                        Instant expiresAt = createdAt.plusSeconds(ttlSeconds.longValue());
-                        if (Instant.now().isAfter(expiresAt) && !alreadyPaid(crossCheckGateway, quoteId)) {
-                            log.info("mint_task quote_expired quote_ref={} created_at={} ttl_seconds={} expires_at={}",
-                                    QuoteRef.of(quoteId), createdAt, ttlSeconds, expiresAt);
-                            MetricRecorders.issuance().quoteExpired();
-                            throw new CashuErrorException(CashuErrorCode.quote_expired);
-                        }
-                    }
-                } catch (CashuErrorException ce) {
-                    throw ce;
-                } catch (RuntimeException e) {
-                    // getPaymentExpiry can throw if the quote lookup fails;
-                    // log and fall through (downstream amount cross-check
-                    // will catch a genuinely-missing quote with a clearer
-                    // error). REQ-MINT-3 enforcement is best-effort when
-                    // the gateway is uncooperative; the contract's gateway-
-                    // side ClientMintExpiryJob remains the canonical
-                    // authority.
-                    log.warn("mint_task expiry_check_skipped quote_ref={} reason={}",
-                            QuoteRef.of(quoteId), QuoteRef.redact(e.getMessage(), quoteId));
-                }
+                // Spec 041 REQ-MINT-3: quote expiry is enforced once, before the lock.
+                // A second check here could only refuse an unpaid quote, and the
+                // payment check above has already refused those, so it would cost an
+                // adapter round trip per mint and change nothing.
 
                 Integer gatewayAmount;
                 try {
