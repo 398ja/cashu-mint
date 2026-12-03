@@ -4,8 +4,24 @@ All notable changes to the Cashu Mint will be documented in this file.
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-03
+
+### Performance
+
+A 300-customer market-day burst on staging took `POST /v1/mint` p95 from 2.7 s to 0.73 s (#595, #593).
+
+- Resolved signing keys stay in memory, loaded once per (keyset, amount); input verification reads
+  the same keys. Keyset lookups are cached for 30 s (#593), and mint loads are cached by id.
+- A mint request signs every output, then records all signatures in one `REQUIRES_NEW` transaction.
+  An already-signed output rolls back the whole batch and answers `outputs_already_signed`, so a
+  retry never records a partial set. Swap still records per output.
+- Mint quote status answers a quote the mint already holds as PAID or ISSUED from its own row,
+  without calling the payment adapter, and caches each quote's invoice and expiry (bounded, 10k).
+- payment-adapter 0.17.4: its clients share one HTTP transport.
+
 ### Added
 
+- Phase timings for voucher mints and a mint request duration metric.
 - `GET /admin/reconciliation/vouchers/by-voucher/{voucherId}`: quote, funding, issuance, redemption,
   claims and write-offs of one voucher for the support console, under the reconciliation reader
   identity (imani-support-agent ADR 0021, ticket 66). A UUID finds redemption ledger rows stored in
