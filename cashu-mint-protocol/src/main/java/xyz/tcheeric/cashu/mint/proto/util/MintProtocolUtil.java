@@ -15,7 +15,6 @@ import xyz.tcheeric.cashu.common.nut00.CashuErrorCode;
 import xyz.tcheeric.cashu.common.util.CashuErrorException;
 import xyz.tcheeric.cashu.common.util.SecretUtil;
 import xyz.tcheeric.cashu.vault.db.model.KeyEntity;
-import xyz.tcheeric.cashu.vault.api.KeyVault;
 import xyz.tcheeric.cashu.vault.db.model.KeySetEntity;
 import xyz.tcheeric.cashu.vault.api.VaultClientFactory;
 import xyz.tcheeric.cashu.vault.db.client.KeySetVaultClient;
@@ -150,11 +149,37 @@ public final class MintProtocolUtil {
 
     private static PrivateKey retrieveKey(@NonNull KeySetEntity keySet, @NonNull Integer amount)
             throws CashuErrorException {
-        KeyVault keyVault = VaultClientFactory.keyVault();
-        KeyEntity keyEntity = keyVault.retrieveByAmount(java.math.BigInteger.valueOf(amount),
-                keySet.getId().toString());
-        return PrivateKey.fromString(keyEntity.getPrivateKey());
+        // Signing keys never change for a keyset (rotation makes a new keyset), so a resolved key is
+        // kept in memory. Caffeine's get() loads each (keyset, amount) once even when a burst of
+        // requests misses together. Archival is still checked per request through the keyset lookup.
+        try {
+            return PRIVATE_KEY_CACHE.get(new PrivateKeyCacheKey(keySet.getId().toString(), amount), k -> {
+                try {
+                    KeyEntity keyEntity = VaultClientFactory.keyVault().retrieveByAmount(
+                            java.math.BigInteger.valueOf(amount), k.keySetUuid());
+                    return PrivateKey.fromString(keyEntity.getPrivateKey());
+                } catch (CashuErrorException e) {
+                    throw new KeyLoadException(e);
+                }
+            });
+        } catch (KeyLoadException e) {
+            throw e.cause;
+        }
     }
+
+    private record PrivateKeyCacheKey(String keySetUuid, int amount) {}
+
+    private static final class KeyLoadException extends RuntimeException {
+        final CashuErrorException cause;
+
+        KeyLoadException(CashuErrorException cause) {
+            super(cause);
+            this.cause = cause;
+        }
+    }
+
+    private static final com.github.benmanes.caffeine.cache.Cache<PrivateKeyCacheKey, PrivateKey> PRIVATE_KEY_CACHE =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(4_096).build();
 
     public static PrivateKey getPrivateKey(@NonNull String keySetId, @NonNull Integer amount, @NonNull Mint mint) throws CashuErrorException {
         // keySetId here is the external Cashu keyset id (16-char hex), not the DB UUID.
