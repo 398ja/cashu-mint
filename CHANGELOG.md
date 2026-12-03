@@ -4,6 +4,14 @@ All notable changes to the Cashu Mint will be documented in this file.
 
 ## [Unreleased]
 
+## [0.51.1] - 2026-12-03
+
+### Performance
+
+- A paid quote's mint makes no payment-adapter calls for its expiry (#598). The check before the
+  lock is skipped when the webhook cache already holds the quote as paid, and the duplicate check
+  inside the lock, which could never refuse, is gone. Unpaid expired quotes are still refused.
+
 ## [0.51.0] - 2026-12-03
 
 ### Performance
