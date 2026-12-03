@@ -506,14 +506,9 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
             log.debug("Signing {} blinded messages...", blindedMessages.size());
 
             // Use standard keyset keys for both vouchers and regular tokens
-            for (BlindedMessage bm : blindedMessages) {
-                SignBlindedMessageTask signBlindedMessageTask = new SignBlindedMessageTask(
-                        mint, bm, mintProtocolService, signatureVaultService, SignatureSource.MINT);
-                BlindSignature bSignature = signBlindedMessageTask.execute();
+            for (BlindSignature bSignature : OutputSigner.signAll(
+                    mint, blindedMessages, mintProtocolService, signatureVaultService, SignatureSource.MINT)) {
                 result.addBlindSignature(bSignature);
-                if (log.isDebugEnabled()) {
-                    log.debug("Signed blinded message amount={} keySetId={}", bm.getAmount(), bm.getKeySetId());
-                }
             }
 
             // Clean up voucher quote registry after successful minting
