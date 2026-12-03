@@ -212,6 +212,7 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
         }
 
         String quoteId = postMintRequest.getQuoteId();
+        long tStart = System.nanoTime();
 
         // Spec 041 REQ-MINT-3 (recovery contract) — strict quote-expiry
         // enforcement. Computes the absolute expiry from the gateway's
@@ -245,7 +246,9 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
 
         // Per-quote lock: serializes concurrent requests for the same quote
         // to prevent double-mint attacks while allowing parallel minting of different quotes
+        long tExpiryChecked = System.nanoTime();
         try (QuoteLockManager.QuoteLock quoteLock = QuoteLockManager.lockQuote(quoteId)) {
+            long tLocked = System.nanoTime();
 
             // Spec 003 FR-013 — vouchers are a NON-STANDARD vendor extension
             // on top of NUT-04 (https://github.com/cashubtc/nuts/blob/main/04.md).
@@ -266,6 +269,8 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
                     : voucherClassifier.findById(quoteId);
             boolean isVoucherQuote = durableVoucher.isPresent()
                     || VoucherQuoteRegistry.isVoucherQuote(quoteId);
+            long tClassified = System.nanoTime();
+            long tFunded = tClassified;
             VoucherFundingContext voucherCtx = null;
 
             // Dalia Phase 9: a pure IOU issuance (every output on the zero-value IOU keyset) is
@@ -283,6 +288,7 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
                 // (rejects with quote_already_issued / issuance_in_progress when
                 // the durable lifecycle has already advanced past FUNDED).
                 voucherCtx = resolveVoucherFunding(quoteId, durableVoucher);
+                tFunded = System.nanoTime();
                 if (voucherCtx == null) {
                     log.info("mint_task voucher_quote_detected quote_ref={} mock_payment=true (legacy context)", QuoteRef.of(quoteId));
                 } else {
@@ -506,10 +512,12 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
             log.debug("Signing {} blinded messages...", blindedMessages.size());
 
             // Use standard keyset keys for both vouchers and regular tokens
+            long tIssuing = System.nanoTime();
             for (BlindSignature bSignature : OutputSigner.signAll(
                     mint, blindedMessages, mintProtocolService, signatureVaultService, SignatureSource.MINT)) {
                 result.addBlindSignature(bSignature);
             }
+            long tSigned = System.nanoTime();
 
             // Clean up voucher quote registry after successful minting
             if (voucherFaceValue != null) {
@@ -586,6 +594,13 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
                                 QuoteRef.of(quoteId), voucherCtx.quote.faceValue(), originalTokenAmount);
                     }
                 }
+                long tDone = System.nanoTime();
+                // Where one issuance spent its time, for diagnosing tails under load.
+                log.info("mint_task phase_ms quote_ref={} expiry={} lock={} classify={} funding={} validate={} "
+                                + "sign={} record={} outputs={}",
+                        QuoteRef.of(quoteId), ms(tStart, tExpiryChecked), ms(tExpiryChecked, tLocked),
+                        ms(tLocked, tClassified), ms(tClassified, tFunded), ms(tFunded, tIssuing),
+                        ms(tIssuing, tSigned), ms(tSigned, tDone), blindedMessages.size());
 
                 // Spec 003 FR-014 / T114 — per-funding-source success counter
                 // for operator dashboards (SC-006 liability reconciliation).
@@ -1058,6 +1073,10 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
         }
     }
 
+
+    private static long ms(long fromNanos, long toNanos) {
+        return (toNanos - fromNanos) / 1_000_000;
+    }
 
     /**
      * The voucher type whose face value is derived from a locked rate rather than collateral.

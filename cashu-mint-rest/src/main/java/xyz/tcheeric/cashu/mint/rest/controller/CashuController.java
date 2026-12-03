@@ -390,6 +390,7 @@ public class CashuController<T extends Secret> implements org.springframework.co
     @PostMapping("/mint/{method}")
     public ResponseEntity<PostMintResponse> mint(@Valid @RequestBody PostMintRequest<T> request,
                                                          @PathVariable("method") String method) throws CashuErrorException {
+        long receivedNanos = System.nanoTime();
         if (request.getQuoteId() == null || request.getQuoteId().isBlank()) {
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).build();
         }
@@ -401,6 +402,9 @@ public class CashuController<T extends Secret> implements org.springframework.co
             return ResponseEntity.status(HttpStatus.BAD_REQUEST).build();
         }
         PaymentMethod paymentMethod = PaymentMethod.valueOf(method.toUpperCase());
+        log.info("mint_controller mint_received quote_ref={} outputs={} resolve_mint_ms={}",
+                QuoteRef.of(request.getQuoteId()), request.getBlindedMessages().size(),
+                (System.nanoTime() - receivedNanos) / 1_000_000);
         if (log.isDebugEnabled()) {
             log.debug("Delegating mint: mintId={} method={} quote_ref={}", mintId, paymentMethod, QuoteRef.of(request.getQuoteId()));
         }
@@ -432,9 +436,14 @@ public class CashuController<T extends Secret> implements org.springframework.co
         }
 
         // Publish mint quote state change for NUT-17 WebSocket subscribers
+        long signedNanos = System.nanoTime();
         if (response != null && eventPublisher != null) {
             publishMintQuoteStateAfterMint(request.getQuoteId(), paymentMethod);
         }
+        long doneNanos = System.nanoTime();
+        log.info("mint_controller mint_completed quote_ref={} duration_ms={} task_ms={} publish_ms={}",
+                QuoteRef.of(request.getQuoteId()), (doneNanos - receivedNanos) / 1_000_000,
+                (signedNanos - receivedNanos) / 1_000_000, (doneNanos - signedNanos) / 1_000_000);
 
         return response == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(response);
     }
