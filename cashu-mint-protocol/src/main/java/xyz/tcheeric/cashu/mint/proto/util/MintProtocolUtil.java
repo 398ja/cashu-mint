@@ -192,14 +192,9 @@ public final class MintProtocolUtil {
         if (kse == null || kse.getId() == null) {
             throw new CashuErrorException(CashuErrorCode.keyset_not_found);
         }
-        // Route through VaultClientFactory.keyVault() so the active backend
-        // (HASHICORP on staging/prod, DB in tests) is honoured. Directly
-        // instantiating DBKeyVault bypasses HCKeyVault.enrichWithVaultSecret
-        // and leaves KeyEntity.privateKey null even when Hashi has the key —
-        // the silent mint-signing failure pattern observed on 2026-05-24.
-        xyz.tcheeric.cashu.vault.api.KeyVault keyVault = xyz.tcheeric.cashu.vault.api.VaultClientFactory.keyVault();
-        xyz.tcheeric.cashu.vault.db.model.KeyEntity keyEntity = keyVault.retrieveByAmount(java.math.BigInteger.valueOf(amount), kse.getId().toString());
-        PrivateKey pk = PrivateKey.fromString(keyEntity.getPrivateKey());
+        // Same in-memory key as signing (retrieveKey routes through the active backend, HASHICORP
+        // on staging/prod), so verification of an input no longer costs a vault round trip.
+        PrivateKey pk = retrieveKey(kse, amount);
         if (log.isDebugEnabled()) {
             log.debug("Resolved private key for amount={} internalKeySetUUID={}", amount, kse.getId());
         }
