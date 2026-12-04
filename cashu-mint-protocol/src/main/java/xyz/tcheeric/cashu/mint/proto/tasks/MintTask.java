@@ -224,8 +224,11 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
         // authority either way.
         // The check only ever refuses an unpaid quote. One the webhook cache already holds as
         // paid skips it, so a paid mint makes no payment-adapter calls for its expiry.
+        // A funded voucher quote is paid via its durable VoucherFunding row, never the webhook
+        // cache, so it is skipped too. An unfunded voucher keeps the check, so an expired one
+        // still gets quote_expired. The in-lock voucher read below stays authoritative.
         boolean paidPerWebhook = paymentStatusChecker != null && paymentStatusChecker.isPaid(quoteId);
-        if (!paidPerWebhook) try {
+        if (!paidPerWebhook && !isFundedVoucherQuote(quoteId)) try {
             Gateway expiryGateway = unit == null
                     ? mintProtocolService.createGateway(method)
                     : mintProtocolService.createGateway(method, unit);
@@ -1021,6 +1024,24 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
                                               List<BlindedMessage> outputs) throws CashuErrorException {
         String lockingKey = durableVoucher.map(VoucherQuote::pubkey).orElse(null);
         MintQuoteLock.requireUnlockedBy(lockingKey, quoteId, outputs, postMintRequest.getSignature());
+    }
+
+    /**
+     * Whether the durable voucher row says this quote is funded. Pre-lock and advisory only: it
+     * lets a funded voucher skip the adapter expiry calls, while the in-lock voucher path still
+     * resolves and CAS-gates the funding. Any doubt (no repository, no row, unfunded, a read
+     * failure) answers false, which keeps the expiry check exactly as before.
+     */
+    private static boolean isFundedVoucherQuote(String quoteId) {
+        VoucherQuoteRepository repo = MintIntegrityContext.voucherQuoteRepository();
+        if (repo == null) {
+            return false;
+        }
+        try {
+            return repo.findById(quoteId).map(q -> q.fundingId() != null).orElse(false);
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**

@@ -293,6 +293,48 @@ class VoucherQuoteLockTest {
     }
 
     // ---------------------------------------------------------------
+    // Expiry check
+    // ---------------------------------------------------------------
+
+    /**
+     * Ensures a funded voucher mint makes no payment-adapter expiry calls: its payment is the
+     * durable funding row, so the pre-lock expiry check has nothing to refuse.
+     */
+    @Test
+    void shouldSkipTheAdapterExpiryCallsForAFundedVoucherQuote() throws Exception {
+        // Arrange
+        stubFundedQuote(null);
+        stubFunding();
+        stubIssuanceAdvance();
+        Gateway gateway = mintGateway();
+
+        // Act
+        PostMintResponse response = mint(mintRequest(), gateway).execute();
+
+        // Assert
+        assertThat(response.getBlindSignatures()).hasSize(3);
+        verify(gateway, never()).getPaymentExpiry(anyString());
+        verify(gateway, never()).getCreatedAt(anyString());
+    }
+
+    /** Ensures an unfunded voucher quote past its expiry is still refused with quote_expired. */
+    @Test
+    void shouldStillRefuseAnExpiredUnfundedVoucherQuote() throws Exception {
+        // Arrange
+        when(voucherQuoteRepo.findById(QUOTE_ID)).thenReturn(Optional.of(
+                new FundedVoucherQuote(QUOTE_ID, FACE_VALUE, FEE, null, null)));
+        Gateway gateway = mintGateway();
+        when(gateway.checkPaymentStatus(anyString())).thenReturn(false);
+        when(gateway.getPaymentExpiry(QUOTE_ID)).thenReturn(60);
+        when(gateway.getCreatedAt(QUOTE_ID)).thenReturn(Instant.now().minusSeconds(3600));
+
+        // Act and Assert
+        assertThatThrownBy(() -> mint(mintRequest(), gateway).execute())
+                .isInstanceOf(CashuErrorException.class)
+                .satisfies(thrown -> assertThat(codeOf(thrown)).isEqualTo(CashuErrorCode.quote_expired));
+    }
+
+    // ---------------------------------------------------------------
     // Fixtures
     // ---------------------------------------------------------------
 
@@ -372,10 +414,18 @@ class VoucherQuoteLockTest {
         return Hex.toHexString(Schnorr.sign(hash, privateKey));
     }
 
-    private static MintTokensTask<Secret> mint(PostMintRequest<Secret> request) throws Exception {
+    private static Gateway mintGateway() {
         Gateway gateway = Mockito.mock(Gateway.class);
         when(gateway.getAmount(anyString())).thenReturn(FACE_VALUE);
         when(gateway.checkPaymentStatus(anyString())).thenReturn(true);
+        return gateway;
+    }
+
+    private static MintTokensTask<Secret> mint(PostMintRequest<Secret> request) throws Exception {
+        return mint(request, mintGateway());
+    }
+
+    private static MintTokensTask<Secret> mint(PostMintRequest<Secret> request, Gateway gateway) throws Exception {
 
         MintProtocolService service = serviceFor(gateway);
         when(service.getPrivateKey(anyString(), anyInt(), any())).thenReturn(PrivateKey.fromString(SIGNING_KEY));
