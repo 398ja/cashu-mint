@@ -62,6 +62,9 @@ class CachingMintLoadServiceTest {
         @Override
         public Mint load(UUID mintId, boolean archive) throws CashuErrorException {
             idLoads.incrementAndGet();
+            if (failWith != null) {
+                throw failWith;
+            }
             return new Mint(mintId.toString());
         }
 
@@ -197,18 +200,40 @@ class CachingMintLoadServiceTest {
     }
 
     @Test
-    @DisplayName("Loading one mint by id is passed straight through")
-    void loadByIdIsNotCached() throws CashuErrorException {
+    @DisplayName("Loading one mint by id hits the vault once per id and generation")
+    void loadByIdIsCached() throws CashuErrorException {
         CountingLoadService delegate = new CountingLoadService();
         CachingMintLoadService caching = cachingOver(delegate);
 
         UUID id = UUID.randomUUID();
-        caching.load(id, false);
-        caching.load(id, false);
+        for (int i = 0; i < 20; i++) {
+            caching.load(id, false);
+        }
+        caching.load(id, true);
 
-        // Not on the hot path, and caching per-id would grow an entry for every
-        // id ever asked about, including ones that do not exist.
+        // Every POST /v1/mint loads its mint by id (MintTokensTask). Uncached that was a
+        // mint, keyset and key fetch from the vault per sale, measured on staging as the
+        // largest share of a voucher mint once mints ran in parallel.
         assertThat(delegate.idLoads).hasValue(2);
+    }
+
+    @Test
+    @DisplayName("A failed load by id is not cached, and invalidation drops loads by id")
+    void loadByIdFailuresAndInvalidation() throws CashuErrorException {
+        CountingLoadService delegate = new CountingLoadService();
+        CachingMintLoadService caching = cachingOver(delegate);
+        UUID id = UUID.randomUUID();
+
+        delegate.failWith = new CashuErrorException("Mint with ID " + id + " not found");
+        assertThatThrownBy(() -> caching.load(id, false)).isInstanceOf(CashuErrorException.class);
+        delegate.failWith = null;
+        caching.load(id, false);
+        caching.load(id, false);
+        assertThat(delegate.idLoads).hasValue(2);
+
+        caching.invalidate();
+        caching.load(id, false);
+        assertThat(delegate.idLoads).hasValue(3);
     }
 
     /**

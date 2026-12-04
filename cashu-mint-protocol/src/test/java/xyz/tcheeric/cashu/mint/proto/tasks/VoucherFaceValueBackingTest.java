@@ -101,6 +101,25 @@ class VoucherFaceValueBackingTest {
                 VoucherLifecycleState.FUNDED, VoucherLifecycleState.ISSUING);
     }
 
+    /**
+     * imani-support-agent ADR 0019: a written-off quote is FAILED. A wallet that comes back for it is told
+     * the quote expired, and nothing is signed, even with funding that would otherwise back it.
+     */
+    @Test
+    void a_written_off_quote_is_refused_as_expired_and_nothing_is_signed() throws Exception {
+        installVoucher("DENY");
+        when(voucherQuoteRepo.findById(QUOTE_ID))
+                .thenReturn(Optional.of(new VoucherQuoteStub(QUOTE_ID, FACE_VALUE, FEE, "sat", FUNDING_ID,
+                        VoucherLifecycleState.FAILED)));
+        stubFunding(VoucherFundingSource.CUSTOMER_PAYMENT, FEE, "sat");
+
+        assertThatThrownBy(() -> task().execute())
+                .isInstanceOf(CashuErrorException.class)
+                .matches(ex -> code((CashuErrorException) ex).equals("quote_expired"));
+
+        verify(voucherQuoteRepo, never()).casLifecycle(anyString(), any(), any());
+    }
+
     /** Paying less than the quote charged is still refused — the check moved, it did not vanish. */
     @Test
     void customer_payment_below_the_charged_amount_is_rejected() throws Exception {

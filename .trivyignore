@@ -10,3 +10,12 @@
 # The scan blocks on CRITICAL only. HIGH findings appear in the Security tab rather than failing
 # the build, so they do not need suppressing here to keep CI green; suppress a HIGH only if the
 # noise is actively obscuring something.
+
+# CVE-2026-47884 -- spring-webmvc 6.2.19 via Spring Boot 3.5.16. Needs XsltView with a "/**"
+# mapping and no explicit view name. The mint renders no views (JSON REST only, no XsltView,
+# no template engine). The OSS fix is only in Spring 7.0.9 (Boot 4); 6.2.20 is commercial-only.
+# Review by 2027-03-01, or when the mint moves to Boot 4.
+CVE-2026-47884
+# CVE-2026-47890 -- same jar. Needs view fragments rendered into Server-Sent Events; the mint
+# serves no SSE and no view fragments. Same fix path and review date as above.
+CVE-2026-47890

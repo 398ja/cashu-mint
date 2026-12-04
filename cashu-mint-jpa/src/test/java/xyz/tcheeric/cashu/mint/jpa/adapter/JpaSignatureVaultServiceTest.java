@@ -158,6 +158,80 @@ class JpaSignatureVaultServiceTest {
         assertThat(vault.isDurable()).isTrue();
     }
 
+    /** A whole request's signatures are written in one new transaction, one row per output. */
+    @Test
+    void storeAllWritesEveryRowInOneNewTransaction() throws CashuErrorException {
+        BlindedMessage other = message(OTHER_BLINDED_MESSAGE);
+
+        vault.storeAll(java.util.List.of(message(), other), java.util.List.of(signature(null), signature(null)),
+                SignatureSource.MINT);
+
+        ArgumentCaptor<TransactionDefinition> definition = ArgumentCaptor.forClass(TransactionDefinition.class);
+        verify(transactionManager, Mockito.times(1)).getTransaction(definition.capture());
+        assertThat(definition.getValue().getPropagationBehavior())
+                .isEqualTo(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Iterable<BlindSignatureEntity>> rows = ArgumentCaptor.forClass(Iterable.class);
+        verify(repository).saveAll(rows.capture());
+        verify(repository).flush();
+        verify(repository, never()).saveAndFlush(any());
+        assertThat(rows.getValue()).extracting(BlindSignatureEntity::getBlindedMessage)
+                .containsExactly(BLINDED_MESSAGE, OTHER_BLINDED_MESSAGE);
+        assertThat(rows.getValue()).allSatisfy(row -> {
+            assertThat(row.isNew()).isTrue();
+            assertThat(row.getSource()).isEqualTo(SignatureSource.MINT);
+        });
+    }
+
+    /** If any output in the batch was already signed, the batch is refused as outputs_already_signed. */
+    @Test
+    void storeAllRefusesABatchHoldingAnAlreadySignedOutput() {
+        when(repository.saveAll(any())).thenThrow(new DataIntegrityViolationException("duplicate key"));
+        when(repository.existsById(BLINDED_MESSAGE)).thenReturn(false);
+        when(repository.existsById(OTHER_BLINDED_MESSAGE)).thenReturn(true);
+
+        assertThatThrownBy(() -> vault.storeAll(
+                java.util.List.of(message(), message(OTHER_BLINDED_MESSAGE)),
+                java.util.List.of(signature(null), signature(null)), SignatureSource.MINT))
+                .isInstanceOf(CashuErrorException.class)
+                .extracting(e -> ((CashuErrorException) e).getErrorCode())
+                .isEqualTo(CashuErrorCode.outputs_already_signed);
+    }
+
+    /** A constraint failure with none of the outputs already stored is an internal error. */
+    @Test
+    void storeAllReportsAnotherConstraintFailureAsInternal() {
+        when(repository.saveAll(any())).thenThrow(new DataIntegrityViolationException("check violated"));
+        when(repository.existsById(any())).thenReturn(false);
+
+        assertThatThrownBy(() -> vault.storeAll(java.util.List.of(message()), java.util.List.of(signature(null)),
+                SignatureSource.MINT))
+                .isInstanceOf(CashuErrorException.class)
+                .extracting(e -> ((CashuErrorException) e).getErrorCode())
+                .isEqualTo(CashuErrorCode.internal_error);
+    }
+
+    /** Mismatched lists, or a missing source, are refused before anything is written. */
+    @Test
+    void storeAllRefusesBadArgumentsBeforeWriting() {
+        assertThatThrownBy(() -> vault.storeAll(java.util.List.of(message()), java.util.List.of(),
+                SignatureSource.MINT)).isInstanceOf(CashuErrorException.class);
+        assertThatThrownBy(() -> vault.storeAll(java.util.List.of(message()), java.util.List.of(signature(null)),
+                null)).isInstanceOf(CashuErrorException.class);
+        verify(repository, never()).saveAll(any());
+    }
+
+    private static final String OTHER_BLINDED_MESSAGE =
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+    private static BlindedMessage message(String blinded) {
+        return BlindedMessage.builder()
+                .amount(8)
+                .keySetId(KeysetId.fromString(V2_KEYSET_ID))
+                .blindedMessage(PublicKey.fromString(blinded))
+                .build();
+    }
+
     private BlindSignatureEntity savedRow() {
         ArgumentCaptor<BlindSignatureEntity> row = ArgumentCaptor.forClass(BlindSignatureEntity.class);
         verify(repository).saveAndFlush(row.capture());

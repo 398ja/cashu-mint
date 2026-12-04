@@ -29,6 +29,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +45,7 @@ class MintQuoteStatusTaskTest {
     @AfterEach
     void tearDown() {
         MintIntegrityContext.clear();
+        MintQuoteStatusTask.forgetQuoteDetails();
     }
 
     private Gateway gateway(String quoteId, boolean paid) {
@@ -384,5 +386,79 @@ class MintQuoteStatusTaskTest {
 
         assertThat(response.getAmount()).isEqualTo(Integer.MAX_VALUE);
         assertThat(response.getState()).isEqualTo("UNPAID");
+    }
+
+    // Gateway polls: a voucher the payment webhook already FUNDED is answered from the mint's own
+    // row. Asking the payment adapter again cost a round trip per poll; under a 300-customer burst
+    // those calls doubled the mint's POST /v1/mint p95.
+    @Test
+    void voucherRoute_fundedQuoteDoesNotAskThePaymentGateway() throws CashuErrorException {
+        installRegular("vqid", null);
+        installVoucher("vqid", voucherQuote(1000L, 100L, VoucherLifecycleState.FUNDED));
+        Gateway gateway = gateway("vqid", true);
+
+        PostMintQuoteResponse response = status("vqid", Kind.VOUCHER, service(gateway));
+
+        assertThat(response.getState()).isEqualTo("PAID");
+        assertThat(response.isPaid()).isTrue();
+        verify(gateway, never()).checkPaymentStatus(any());
+    }
+
+    @Test
+    void regularRoute_issuedQuoteDoesNotAskThePaymentGateway() throws CashuErrorException {
+        installRegular("qid", regularQuote(64L, LifecycleState.ISSUED));
+        Gateway gateway = gateway("qid", true);
+
+        PostMintQuoteResponse response = status("qid", Kind.REGULAR, service(gateway));
+
+        assertThat(response.getState()).isEqualTo("ISSUED");
+        assertThat(response.isPaid()).isTrue();
+        verify(gateway, never()).checkPaymentStatus(any());
+    }
+
+    // Not yet funded: the gateway is still asked, which is also how a payment whose webhook never
+    // arrived gets reconciled.
+    @Test
+    void voucherRoute_unfundedQuoteStillAsksThePaymentGateway() throws CashuErrorException {
+        installRegular("vqid", null);
+        installVoucher("vqid", voucherQuote(1000L, 100L, VoucherLifecycleState.UNFUNDED));
+        Gateway gateway = gateway("vqid", true);
+
+        PostMintQuoteResponse response = status("vqid", Kind.VOUCHER, service(gateway));
+
+        verify(gateway).checkPaymentStatus("vqid");
+        assertThat(response.isPaid()).isTrue();
+    }
+
+    // A quote's invoice and expiry never change, so repeated polls fetch them once.
+    @Test
+    void theInvoiceAndExpiryAreFetchedOncePerQuote() throws CashuErrorException {
+        installRegular("qid", regularQuote(64L, LifecycleState.UNPAID));
+        Gateway gateway = gateway("qid", false);
+        MintProtocolService service = service(gateway);
+
+        PostMintQuoteResponse first = status("qid", Kind.REGULAR, service);
+        PostMintQuoteResponse second = status("qid", Kind.REGULAR, service);
+
+        assertThat(second.getRequest()).isEqualTo(first.getRequest()).isEqualTo("req");
+        assertThat(second.getExpiry()).isEqualTo(first.getExpiry()).isEqualTo((int) (CREATED.getEpochSecond() + 60));
+        verify(gateway, times(1)).getRequest("qid");
+        verify(gateway, times(1)).getPaymentExpiry("qid");
+        verify(gateway, times(2)).checkPaymentStatus("qid");
+    }
+
+    // A gateway that has no invoice yet is asked again next time rather than cached as missing.
+    @Test
+    void aMissingInvoiceIsNotCached() throws CashuErrorException {
+        installRegular("qid", regularQuote(64L, LifecycleState.UNPAID));
+        Gateway gateway = gateway("qid", false);
+        when(gateway.getRequest("qid")).thenReturn(null, "req");
+        MintProtocolService service = service(gateway);
+
+        status("qid", Kind.REGULAR, service);
+        PostMintQuoteResponse second = status("qid", Kind.REGULAR, service);
+
+        assertThat(second.getRequest()).isEqualTo("req");
+        verify(gateway, times(2)).getRequest("qid");
     }
 }

@@ -1,5 +1,6 @@
 package xyz.tcheeric.cashu.mint.proto.tasks;
 
+import xyz.tcheeric.cashu.mint.proto.service.PaymentStatusChecker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -45,6 +46,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
 
 /**
@@ -147,6 +150,60 @@ class IssuingConcurrencyTest {
         assertThat(errorCode(ex)).isEqualTo("issuance_in_progress");
         // Counter not incremented when no replay happens.
         assertThat(issuanceRecorder.count(CountingIssuanceRecorder.Event.IDEMPOTENT_REPLAY)).isZero();
+    }
+
+    /**
+     * The expiry check only ever refuses an unpaid quote, so a quote the mint already holds
+     * as paid (webhook cache) must not cost any payment-adapter calls for it. On a 300-customer
+     * staging burst those calls were the slowest step of a mint (p95 0.55 s).
+     */
+    @Test
+    void webhook_paid_quote_skips_the_expiry_lookups() throws CashuErrorException {
+        String quoteId = "expiry-webhook-paid";
+        replayableIssuedQuote(quoteId);
+        PaymentStatusChecker webhookPaid = Mockito.mock(PaymentStatusChecker.class);
+        when(webhookPaid.isPaid(quoteId)).thenReturn(true);
+
+        PostMintRequest<Secret> request = new PostMintRequest<>();
+        request.setQuoteId(quoteId);
+        request.setBlindedMessages(replayOutputs);
+        new MintTask<>(request, PaymentMethod.BOLT11, null, mint, service,
+                signatureVaultService, webhookPaid, mintQuoteRepository, issuanceRecordRepository).execute();
+
+        verify(gateway, never()).getPaymentExpiry(quoteId);
+        verify(gateway, never()).getCreatedAt(quoteId);
+    }
+
+    /**
+     * Once the payment check inside the lock has passed, a second expiry check can only
+     * confirm the quote is paid. A mint asks the payment adapter for the expiry once at most.
+     */
+    @Test
+    void gateway_paid_quote_asks_for_its_expiry_once() throws CashuErrorException {
+        String quoteId = "expiry-gateway-paid";
+        replayableIssuedQuote(quoteId);
+
+        PostMintRequest<Secret> request = new PostMintRequest<>();
+        request.setQuoteId(quoteId);
+        request.setBlindedMessages(replayOutputs);
+        newMeteredTask(request).execute();
+
+        verify(gateway, atMost(1)).getPaymentExpiry(quoteId);
+    }
+
+    private List<BlindedMessage> replayOutputs;
+
+    private void replayableIssuedQuote(String quoteId) {
+        when(mintQuoteRepository.findById(quoteId))
+                .thenReturn(Optional.of(stub(quoteId, 10L, LifecycleState.PAID)))
+                .thenAnswer(inv -> Optional.of(stub(quoteId, 10L, LifecycleState.ISSUED)));
+        when(mintQuoteRepository.casLifecycle(eq(quoteId), eq(LifecycleState.PAID), eq(LifecycleState.ISSUING)))
+                .thenReturn(0);
+        when(gateway.getPaymentExpiry(quoteId)).thenReturn(600);
+        when(gateway.getCreatedAt(quoteId)).thenReturn(java.time.Instant.now());
+        replayOutputs = List.of(blinded(8), blinded(2));
+        when(issuanceRecordRepository.findById(quoteId))
+                .thenReturn(Optional.of(issuanceRecord(quoteId, OutputsHash.compute(replayOutputs), "[]")));
     }
 
     // ---------------------- helpers ----------------------

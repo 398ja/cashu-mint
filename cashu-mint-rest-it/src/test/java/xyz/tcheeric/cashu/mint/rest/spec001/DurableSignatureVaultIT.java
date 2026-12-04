@@ -332,6 +332,25 @@ class DurableSignatureVaultIT extends AbstractMintDurableIT {
         mintQuoteJpaRepository.save(quote);
     }
 
+    // A batch holding one already-signed output is refused as a whole on Postgres: the new output
+    // in it is not recorded either, so a refused request leaves nothing behind.
+    @Test
+    void aBatchWithASignedOutputRecordsNothing() throws Exception {
+        assertThat(mint(FIRST_QUOTE).getStatusCode().is2xxSuccessful()).isTrue();
+        SignatureVaultService vault = mintContext.getBean(SignatureVaultService.class);
+        String freshB = PrivateKey.derivePublicKey(PrivateKey.generateRandom()).toString();
+        BlindedMessage fresh = new BlindedMessage(AMOUNT, KeysetId.fromString(TEST_KEYSET_ID),
+                PublicKey.fromString(freshB), null);
+        BlindSignature sig = new BlindSignature(AMOUNT, KeysetId.fromString(TEST_KEYSET_ID),
+                Signature.fromString(B_), null);
+
+        assertThatThrownBy(() -> vault.storeAll(List.of(fresh, output()), List.of(sig, sig), SignatureSource.MINT))
+                .isInstanceOf(CashuErrorException.class)
+                .extracting(e -> ((CashuErrorException) e).getErrorCode())
+                .isEqualTo(CashuErrorCode.outputs_already_signed);
+        assertThat(vault.retrieve(fresh)).as("the batch rolled back").isNull();
+    }
+
     private static BlindedMessage output() {
         return new BlindedMessage(AMOUNT, KeysetId.fromString(TEST_KEYSET_ID), PublicKey.fromString(B_), null);
     }

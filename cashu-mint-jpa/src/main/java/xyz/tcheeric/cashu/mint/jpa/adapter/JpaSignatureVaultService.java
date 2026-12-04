@@ -27,7 +27,8 @@ import xyz.tcheeric.cashu.mint.proto.service.SignatureVaultService;
  * an output signed once is refused everywhere afterwards and NUT-09 restore can always return
  * what was issued.
  *
- * <p>{@link #store} is a plain {@code INSERT} in its own transaction. The primary key on
+ * <p>{@link #store} is a plain {@code INSERT} in its own transaction, and {@link #storeAll} writes
+ * one request's rows together in one. The primary key on
  * {@code b_} is the arbiter: of two requests racing to sign the same blinded message, whether on
  * one instance or two, exactly one insert commits and the other is refused with
  * {@code outputs_already_signed}. Running the insert in a new transaction keeps that refusal from
@@ -70,6 +71,53 @@ public class JpaSignatureVaultService implements SignatureVaultService {
         return repository.findById(message.getBlindedMessage().toString())
                 .map(JpaSignatureVaultService::toBlindSignature)
                 .orElse(null);
+    }
+
+    /**
+     * All of one request's rows in one new transaction: one connection and one commit for the
+     * request instead of one per output. The primary key still arbitrates races; if any output
+     * was already signed the whole batch rolls back and is refused with
+     * {@code outputs_already_signed}.
+     */
+    @Override
+    public void storeAll(java.util.List<BlindedMessage> messages, java.util.List<BlindSignature> signatures,
+                         SignatureSource source) throws CashuErrorException {
+        if (messages == null || signatures == null || messages.size() != signatures.size()) {
+            throw new CashuErrorException(CashuErrorCode.internal_error,
+                    "Signature batch store called with mismatched arguments");
+        }
+        java.util.List<BlindSignatureEntity> rows = new java.util.ArrayList<>(messages.size());
+        for (int i = 0; i < messages.size(); i++) {
+            requireStorable(messages.get(i), signatures.get(i), source);
+            rows.add(toEntity(messages.get(i), signatures.get(i), source));
+        }
+        if (rows.isEmpty()) {
+            return;
+        }
+        try {
+            insertTransaction.executeWithoutResult(status -> {
+                repository.saveAll(rows);
+                repository.flush();
+            });
+        } catch (DataIntegrityViolationException conflict) {
+            throw refusal(rows, conflict);
+        }
+    }
+
+    private CashuErrorException refusal(java.util.List<BlindSignatureEntity> rows,
+                                        DataIntegrityViolationException conflict) {
+        for (BlindSignatureEntity row : rows) {
+            if (repository.existsById(row.getBlindedMessage())) {
+                log.warn("signature_vault outputs_already_signed source={} keyset={} batch={}",
+                        row.getSource(), row.getKeysetId(), rows.size());
+                return new CashuErrorException(CashuErrorCode.outputs_already_signed);
+            }
+        }
+        BlindSignatureEntity first = rows.get(0);
+        log.error("signature_vault insert_failed source={} keyset={} batch={}",
+                first.getSource(), first.getKeysetId(), rows.size(), conflict);
+        return new CashuErrorException(CashuErrorCode.internal_error,
+                "Failed to record the blind signatures", conflict);
     }
 
     @Override

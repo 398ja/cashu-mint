@@ -212,6 +212,7 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
         }
 
         String quoteId = postMintRequest.getQuoteId();
+        long tStart = System.nanoTime();
 
         // Spec 041 REQ-MINT-3 (recovery contract) — strict quote-expiry
         // enforcement. Computes the absolute expiry from the gateway's
@@ -221,7 +222,13 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
         // (skipped silently) when the gateway can't return the timestamps;
         // the spec-041 ClientMintExpiryJob is the canonical gateway-side
         // authority either way.
-        try {
+        // The check only ever refuses an unpaid quote. One the webhook cache already holds as
+        // paid skips it, so a paid mint makes no payment-adapter calls for its expiry.
+        // A funded voucher quote is paid via its durable VoucherFunding row, never the webhook
+        // cache, so it is skipped too. An unfunded voucher keeps the check, so an expired one
+        // still gets quote_expired. The in-lock voucher read below stays authoritative.
+        boolean paidPerWebhook = paymentStatusChecker != null && paymentStatusChecker.isPaid(quoteId);
+        if (!paidPerWebhook && !isFundedVoucherQuote(quoteId)) try {
             Gateway expiryGateway = unit == null
                     ? mintProtocolService.createGateway(method)
                     : mintProtocolService.createGateway(method, unit);
@@ -245,7 +252,9 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
 
         // Per-quote lock: serializes concurrent requests for the same quote
         // to prevent double-mint attacks while allowing parallel minting of different quotes
+        long tExpiryChecked = System.nanoTime();
         try (QuoteLockManager.QuoteLock quoteLock = QuoteLockManager.lockQuote(quoteId)) {
+            long tLocked = System.nanoTime();
 
             // Spec 003 FR-013 — vouchers are a NON-STANDARD vendor extension
             // on top of NUT-04 (https://github.com/cashubtc/nuts/blob/main/04.md).
@@ -266,6 +275,8 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
                     : voucherClassifier.findById(quoteId);
             boolean isVoucherQuote = durableVoucher.isPresent()
                     || VoucherQuoteRegistry.isVoucherQuote(quoteId);
+            long tClassified = System.nanoTime();
+            long tFunded = tClassified;
             VoucherFundingContext voucherCtx = null;
 
             // Dalia Phase 9: a pure IOU issuance (every output on the zero-value IOU keyset) is
@@ -283,6 +294,7 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
                 // (rejects with quote_already_issued / issuance_in_progress when
                 // the durable lifecycle has already advanced past FUNDED).
                 voucherCtx = resolveVoucherFunding(quoteId, durableVoucher);
+                tFunded = System.nanoTime();
                 if (voucherCtx == null) {
                     log.info("mint_task voucher_quote_detected quote_ref={} mock_payment=true (legacy context)", QuoteRef.of(quoteId));
                 } else {
@@ -351,38 +363,10 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
                         ? mintProtocolService.createGateway(method)
                         : mintProtocolService.createGateway(method, unit);
 
-                // Spec 041 REQ-MINT-3 (recovery contract): strict quote-expiry
-                // enforcement. The gateway returns the quote's TTL (seconds)
-                // and the durable quote carries its createdAt instant; compute
-                // the absolute expiry and reject `quote_expired` once we're
-                // past it. Without this, the gateway's ClientMintExpiryJob
-                // is the only authority — fine as a fallback but the mint
-                // shouldn't itself accept stale quotes.
-                try {
-                    Integer ttlSeconds = crossCheckGateway.getPaymentExpiry(quoteId);
-                    Instant createdAt = durableQuote.createdAt();
-                    if (ttlSeconds != null && ttlSeconds > 0 && createdAt != null) {
-                        Instant expiresAt = createdAt.plusSeconds(ttlSeconds.longValue());
-                        if (Instant.now().isAfter(expiresAt) && !alreadyPaid(crossCheckGateway, quoteId)) {
-                            log.info("mint_task quote_expired quote_ref={} created_at={} ttl_seconds={} expires_at={}",
-                                    QuoteRef.of(quoteId), createdAt, ttlSeconds, expiresAt);
-                            MetricRecorders.issuance().quoteExpired();
-                            throw new CashuErrorException(CashuErrorCode.quote_expired);
-                        }
-                    }
-                } catch (CashuErrorException ce) {
-                    throw ce;
-                } catch (RuntimeException e) {
-                    // getPaymentExpiry can throw if the quote lookup fails;
-                    // log and fall through (downstream amount cross-check
-                    // will catch a genuinely-missing quote with a clearer
-                    // error). REQ-MINT-3 enforcement is best-effort when
-                    // the gateway is uncooperative; the contract's gateway-
-                    // side ClientMintExpiryJob remains the canonical
-                    // authority.
-                    log.warn("mint_task expiry_check_skipped quote_ref={} reason={}",
-                            QuoteRef.of(quoteId), QuoteRef.redact(e.getMessage(), quoteId));
-                }
+                // Spec 041 REQ-MINT-3: quote expiry is enforced once, before the lock.
+                // A second check here could only refuse an unpaid quote, and the
+                // payment check above has already refused those, so it would cost an
+                // adapter round trip per mint and change nothing.
 
                 Integer gatewayAmount;
                 try {
@@ -506,15 +490,12 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
             log.debug("Signing {} blinded messages...", blindedMessages.size());
 
             // Use standard keyset keys for both vouchers and regular tokens
-            for (BlindedMessage bm : blindedMessages) {
-                SignBlindedMessageTask signBlindedMessageTask = new SignBlindedMessageTask(
-                        mint, bm, mintProtocolService, signatureVaultService, SignatureSource.MINT);
-                BlindSignature bSignature = signBlindedMessageTask.execute();
+            long tIssuing = System.nanoTime();
+            for (BlindSignature bSignature : OutputSigner.signAll(
+                    mint, blindedMessages, mintProtocolService, signatureVaultService, SignatureSource.MINT)) {
                 result.addBlindSignature(bSignature);
-                if (log.isDebugEnabled()) {
-                    log.debug("Signed blinded message amount={} keySetId={}", bm.getAmount(), bm.getKeySetId());
-                }
             }
+            long tSigned = System.nanoTime();
 
             // Clean up voucher quote registry after successful minting
             if (voucherFaceValue != null) {
@@ -591,6 +572,13 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
                                 QuoteRef.of(quoteId), voucherCtx.quote.faceValue(), originalTokenAmount);
                     }
                 }
+                long tDone = System.nanoTime();
+                // Where one issuance spent its time, for diagnosing tails under load.
+                log.info("mint_task phase_ms quote_ref={} expiry={} lock={} classify={} funding={} validate={} "
+                                + "sign={} record={} outputs={}",
+                        QuoteRef.of(quoteId), ms(tStart, tExpiryChecked), ms(tExpiryChecked, tLocked),
+                        ms(tLocked, tClassified), ms(tClassified, tFunded), ms(tFunded, tIssuing),
+                        ms(tIssuing, tSigned), ms(tSigned, tDone), blindedMessages.size());
 
                 // Spec 003 FR-014 / T114 — per-funding-source success counter
                 // for operator dashboards (SC-006 liability reconciliation).
@@ -1039,6 +1027,24 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
     }
 
     /**
+     * Whether the durable voucher row says this quote is funded. Pre-lock and advisory only: it
+     * lets a funded voucher skip the adapter expiry calls, while the in-lock voucher path still
+     * resolves and CAS-gates the funding. Any doubt (no repository, no row, unfunded, a read
+     * failure) answers false, which keeps the expiry check exactly as before.
+     */
+    private static boolean isFundedVoucherQuote(String quoteId) {
+        VoucherQuoteRepository repo = MintIntegrityContext.voucherQuoteRepository();
+        if (repo == null) {
+            return false;
+        }
+        try {
+            return repo.findById(quoteId).map(q -> q.fundingId() != null).orElse(false);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
      * Whether the payer has already paid for this quote.
      *
      * <p>An expiry bounds how long the payer has to pay an invoice, not how long the mint will
@@ -1063,6 +1069,10 @@ public class MintTask<T extends Secret> extends InstrumentedTask<PostMintRespons
         }
     }
 
+
+    private static long ms(long fromNanos, long toNanos) {
+        return (toNanos - fromNanos) / 1_000_000;
+    }
 
     /**
      * The voucher type whose face value is derived from a locked rate rather than collateral.

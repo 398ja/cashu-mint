@@ -4,12 +4,82 @@ All notable changes to the Cashu Mint will be documented in this file.
 
 ## [Unreleased]
 
+## [0.51.2] - 2026-12-04
+
+### Performance
+
+- A funded voucher quote's mint makes no payment-adapter calls for its expiry (#600). 0.51.1 skipped
+  them only for quotes paid via the webhook cache, which voucher quotes never are. An unfunded
+  expired voucher is still refused with `quote_expired`.
+
+## [0.51.1] - 2026-12-03
+
+### Performance
+
+- A paid quote's mint makes no payment-adapter calls for its expiry (#598). The check before the
+  lock is skipped when the webhook cache already holds the quote as paid, and the duplicate check
+  inside the lock, which could never refuse, is gone. Unpaid expired quotes are still refused.
+
+## [0.51.0] - 2026-12-03
+
+### Performance
+
+A 300-customer market-day burst on staging took `POST /v1/mint` p95 from 2.7 s to 0.73 s (#595, #593).
+
+- Resolved signing keys stay in memory, loaded once per (keyset, amount); input verification reads
+  the same keys. Keyset lookups are cached for 30 s (#593), and mint loads are cached by id.
+- A mint request signs every output, then records all signatures in one `REQUIRES_NEW` transaction.
+  An already-signed output rolls back the whole batch and answers `outputs_already_signed`, so a
+  retry never records a partial set. Swap still records per output.
+- Mint quote status answers a quote the mint already holds as PAID or ISSUED from its own row,
+  without calling the payment adapter, and caches each quote's invoice and expiry (bounded, 10k).
+- payment-adapter 0.17.4: its clients share one HTTP transport.
+
+### Added
+
+- Phase timings for voucher mints and a mint request duration metric.
+- `GET /admin/reconciliation/vouchers/by-voucher/{voucherId}`: quote, funding, issuance, redemption,
+  claims and write-offs of one voucher for the support console, under the reconciliation reader
+  identity (imani-support-agent ADR 0021, ticket 66). A UUID finds redemption ledger rows stored in
+  any case, through new `lower(voucher_id)` expression indexes on `voucher_redemption` and
+  `voucher_redemption_claim` (V20261201_001). Ledger writes and keys are unchanged.
+
+## [0.50.1] - 2026-11-28
+
+### Performance
+
+- Voucher swaps no longer look each input up in the vault. As for random-secret inputs since 0.50.0,
+  the swap's hold is the double-spend check: a spent voucher input is still refused with `11001`.
+  Vouchers cannot be melted (Model B), so swap is the only way to spend one. Staging showed this
+  per-input lookup as a large part of voucher swap latency, which triggered `CashuMintSlowTasks`.
+
+## [0.50.0] - 2026-11-28
+
 ### Changed
 
 - Bump nostr-java from 2.3.1 to 2.4.4 (version property only; imani-bom unchanged).
 - Bump imani-bom from 0.2.26 to 0.2.32: cashu-vault 0.18.2, nostr-java 2.4.4, cashu-lib 0.31.1.
 - The e2e stack and `cashu-vault.version` now use the released `docker.398ja.xyz/cashu-vault-jpa:0.18.2`
   image instead of the stale 0.12.1 tag and the staging digest override (cashu-vault#144, cashu-mint#545).
+- Bump imani-bom to 0.2.33 and the e2e image to cashu-vault 0.19.0 (batch proof lookup, cashu-vault#173).
+- Bump imani-bom to 0.2.34 (cashu-lib 0.31.2, cashu-voucher 0.19.0) and nostr-java to 2.4.5.
+  cashu-lib's GLV curve takes about another 14% off a swap.
+
+### Performance
+
+- Swap is about 3.3x faster against a live vault (SwapBench, paired runs: 12.6 ms to 3.8 ms geomean).
+  - `RSSSpendingCondition` no longer looks each input up in the vault or repeats the BDHKE check.
+    The hold's atomic claim is the double-spend check; a spent input is still refused with `11001`
+    (one batch lookup on the refusal path only), anything else with `proofs_not_bound` as before.
+  - The hold keys every input with one `storageKeysFor` batch call instead of one or two GETs per input.
+  - NUT-12 DLEQ proofs on BouncyCastle's specialised secp256k1 with a fixed-point comb, a cached
+    mint public key per private key and direct hex hashing. The NUT-12 vector is unchanged.
+  - `SpentProofKey` no longer re-validates `hash_to_curve` output, and hex loops use `HexFormat`.
+
+### Added
+
+- `SwapBench` (`scripts/aae-swap.sh`) and a paired A/B runner (`scripts/aae-ab.sh`) for swap
+  performance work. `-Daae.realVault=true` points the lookups at a live vault.
 
 ## [0.49.0] - 2026-11-25
 
