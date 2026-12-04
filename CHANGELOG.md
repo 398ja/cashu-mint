@@ -4,6 +4,14 @@ All notable changes to the Cashu Mint will be documented in this file.
 
 ## [Unreleased]
 
+## [0.51.2] - 2026-12-04
+
+### Performance
+
+- A funded voucher quote's mint makes no payment-adapter calls for its expiry (#600). 0.51.1 skipped
+  them only for quotes paid via the webhook cache, which voucher quotes never are. An unfunded
+  expired voucher is still refused with `quote_expired`.
+
 ## [0.51.1] - 2026-12-03
 
 ### Performance
