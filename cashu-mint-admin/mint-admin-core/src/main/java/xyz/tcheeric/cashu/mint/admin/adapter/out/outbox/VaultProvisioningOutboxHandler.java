@@ -180,7 +180,15 @@ public class VaultProvisioningOutboxHandler implements OutboxMessageHandler {
         }
 
         final String unit = resolveUnit(mintId);
-        final List<Integer> denominations = resolveDenominations(mintId);
+        final List<Integer> denominations;
+        try {
+            denominations = resolveDenominations(mintId);
+        } catch (final InvalidDenominationsConfigurationException e) {
+            // Retrying cannot help until the operator corrects the list, so the rotation is
+            // recorded as failed and the message completed; the operator rotates again after the PUT.
+            recordRotationOutcome(controlId, "KEY_ROTATION_FAILED", e.getMessage());
+            return;
+        }
         // Read fresh, because a rotation is how a fee changes (ADR-0009): the operator
         // updates the configured fee and rotates, and the replacement keyset carries the
         // new one while the keyset it supersedes goes on redeeming at the old.
@@ -337,10 +345,25 @@ public class VaultProvisioningOutboxHandler implements OutboxMessageHandler {
             final ConfigurationSet latest = configs.getLast();
             final String denomStr = latest.parameters().get(CONFIG_DENOMINATIONS);
             if (denomStr != null && !denomStr.isBlank()) {
-                return Denominations.parse(denomStr).amounts();
+                return parseStoredDenominations(mintId, denomStr);
             }
         }
         return DEFAULT_DENOMINATIONS;
+    }
+
+    /**
+     * Legacy mints may store a list that is not powers of two. Their existing keysets keep serving,
+     * since the protocol mint never reads this value; only deriving a new keyset is refused.
+     */
+    private static List<Integer> parseStoredDenominations(final MintId mintId, final String stored) {
+        try {
+            return Denominations.parse(stored).amounts();
+        } catch (final IllegalArgumentException e) {
+            final InvalidDenominationsConfigurationException coded =
+                new InvalidDenominationsConfigurationException(mintId, e);
+            log.error(coded.getMessage());
+            throw coded;
+        }
     }
 
     /**

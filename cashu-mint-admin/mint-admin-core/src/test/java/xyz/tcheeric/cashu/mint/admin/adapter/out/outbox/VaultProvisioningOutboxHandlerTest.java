@@ -347,6 +347,55 @@ class VaultProvisioningOutboxHandlerTest {
     }
 
     @Test
+    // Ensures a legacy mint whose stored denominations are not powers of two is not provisioned,
+    // fails with a coded error naming the PUT fix path, and is left PROVISIONING for a later retry.
+    void shouldRefuseToProvisionALegacyNonPowerOfTwoDenominationList() {
+        storeProvisioningMint();
+        storeConfiguration(Map.of("version.tag", "v1", "cashu.denominations", "1,2,4016"));
+
+        assertThatThrownBy(() -> handler.handle(createdMessage(0)))
+            .isInstanceOf(InvalidDenominationsConfigurationException.class)
+            .hasMessageContaining(InvalidDenominationsConfigurationException.CODE)
+            .hasMessageContaining("PUT /admin/lifecycle/mints/");
+        assertThat(vaultPort.provisionedMints).isEmpty();
+        assertThat(mintRepository.findById(MINT_ID).orElseThrow().lifecycleState().value())
+            .isEqualTo(LifecycleState.State.PROVISIONING);
+    }
+
+    @Test
+    // Ensures provisioning succeeds on retry once the operator has stored a corrected list.
+    void shouldProvisionOnceTheDenominationListIsCorrected() {
+        storeProvisioningMint();
+        storeConfiguration(Map.of("version.tag", "v1", "cashu.denominations", "1,2,4016"));
+        assertThatThrownBy(() -> handler.handle(createdMessage(0)))
+            .isInstanceOf(InvalidDenominationsConfigurationException.class);
+        storeConfiguration(Map.of("version.tag", "v2", "cashu.denominations", "1,2,4096"));
+
+        handler.handle(createdMessage(1));
+
+        assertThat(vaultPort.lastDenominations).containsExactly(1, 2, 4096);
+    }
+
+    @Test
+    // Ensures a rotation of a legacy mint with an invalid list is recorded as failed with the coded
+    // error and completed, rather than retried as a poison message, and no keyset is derived.
+    void shouldRecordACodedFailureWhenRotatingALegacyInvalidDenominationList() {
+        storeProvisioningMint();
+        storeConfiguration(Map.of("version.tag", "v1", "cashu.denominations", "1,1,2"));
+        final String controlId = UUID.randomUUID().toString();
+        controlRepository.create(new OperationalControlRecord(controlId, MINT_ID, UUID.randomUUID(),
+            xyz.tcheeric.cashu.mint.admin.application.port.out.OperationalControlRepository.OperationalControlType.KEY_ROTATION,
+            "KEY_ROTATION_INITIATED", CLOCK.instant(), "routine", null));
+
+        handler.handle(keysRotatedMessage(controlId, 0));
+
+        assertThat(controlRepository.records.get(controlId).status()).isEqualTo("KEY_ROTATION_FAILED");
+        assertThat(controlRepository.records.get(controlId).outcome())
+            .contains(InvalidDenominationsConfigurationException.CODE);
+        assertThat(vaultPort.lastDenominations).isNull();
+    }
+
+    @Test
     // Ensures a rotation that exhausts its retries is recorded as failed rather than lost.
     void shouldRecordFailureWhenRotationExhaustsRetries() {
         storeProvisioningMint();

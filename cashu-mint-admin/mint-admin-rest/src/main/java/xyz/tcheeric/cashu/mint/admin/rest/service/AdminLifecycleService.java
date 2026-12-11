@@ -18,6 +18,7 @@ import xyz.tcheeric.cashu.mint.admin.application.port.in.ManageMintLifecycleUseC
 import xyz.tcheeric.cashu.mint.admin.application.port.out.KeySetInventoryPort;
 import xyz.tcheeric.cashu.mint.admin.application.port.out.KeySetInventoryPort.VaultKeySet;
 import xyz.tcheeric.cashu.mint.admin.application.port.out.MintRepository;
+import xyz.tcheeric.cashu.mint.admin.domain.UpdatableConfigurationKeys;
 import xyz.tcheeric.cashu.mint.admin.domain.MintAggregate;
 import xyz.tcheeric.cashu.mint.admin.domain.MintId;
 import xyz.tcheeric.cashu.mint.admin.presentation.lifecycle.LifecycleAction;
@@ -199,7 +200,9 @@ public class AdminLifecycleService {
     public LifecycleActionResponse updateMint(final String mintId, final UpdateMintRequest request) {
         Objects.requireNonNull(request, "request");
         final String versionTag = extractVersionTag(request.configuration(), request.revisionId());
-        final java.util.Map<String, String> configParams = extractConfigurationParameters(request.configuration());
+        final java.util.Map<String, String> configParams = withoutVersionTag(
+            extractConfigurationParameters(request.configuration()));
+        requireOnlyUpdatableKeys(request.configuration());
         final ManageMintLifecycleRequest useCaseRequest = new ManageMintLifecycleRequest(
             mintId,
             operatorIdentity.currentOperatorId(),
@@ -294,6 +297,29 @@ public class AdminLifecycleService {
             }
         });
         return java.util.Map.copyOf(params);
+    }
+
+    /** Checked on the raw body so a non-scalar value under an unknown key is refused, not dropped. */
+    private static void requireOnlyUpdatableKeys(final java.util.Map<String, Object> configuration) {
+        if (configuration == null) {
+            return;
+        }
+        final java.util.Set<String> keys = new java.util.HashSet<>(configuration.keySet());
+        keys.remove("versionTag");
+        keys.remove("version_tag");
+        try {
+            UpdatableConfigurationKeys.requireKnownKeys(keys);
+        } catch (final IllegalArgumentException e) {
+            throw new AdminServiceException(HttpStatus.BAD_REQUEST, "invalid_request", e.getMessage());
+        }
+    }
+
+    /** The version tag travels as revision metadata, not as a configuration parameter. */
+    private static java.util.Map<String, String> withoutVersionTag(final java.util.Map<String, String> params) {
+        final java.util.Map<String, String> remaining = new java.util.HashMap<>(params);
+        remaining.remove("versionTag");
+        remaining.remove("version_tag");
+        return java.util.Map.copyOf(remaining);
     }
 
     private static String extractVersionTag(final java.util.Map<String, Object> configuration, final String fallback) {

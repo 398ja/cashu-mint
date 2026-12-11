@@ -105,6 +105,24 @@ class AdminLifecycleServiceTest {
     }
 
     @Test
+    // Ensures an update carrying a key outside the allowlist is refused with 400, even when its value is not a string.
+    void shouldRejectUpdateWithANonUpdatableKey() {
+        service.createMint(createRequest(MINT_ID, "v1"));
+
+        for (final Object value : List.of("usd", Map.of("nested", true))) {
+            assertThatThrownBy(() -> service.updateMint(MINT_ID,
+                new UpdateMintRequest(METADATA, Map.of("versionTag", "v2", "cashu.unit", value), "rev-2")))
+                .isInstanceOf(AdminServiceException.class)
+                .satisfies(ex -> {
+                    final AdminServiceException failure = (AdminServiceException) ex;
+                    assertThat(failure.getStatus()).isEqualTo(org.springframework.http.HttpStatus.BAD_REQUEST);
+                    assertThat(failure.getCode()).isEqualTo("invalid_request");
+                    assertThat(failure.getMessage()).contains("cashu.unit");
+                });
+        }
+    }
+
+    @Test
     // Ensures lifecycle updates reject requests when the target mint is missing.
     void shouldRejectUpdateWhenMintMissing() {
         assertThatThrownBy(() -> service.updateMint("missing", updateRequest("v2", "rev-2")))
@@ -186,7 +204,7 @@ class AdminLifecycleServiceTest {
     }
 
     private UpdateMintRequest updateRequest(final String versionTag, final String revisionId) {
-        return new UpdateMintRequest(METADATA, Map.of("versionTag", versionTag, "maxPeers", 5), revisionId);
+        return new UpdateMintRequest(METADATA, Map.of("versionTag", versionTag, "cashu.denominations", "1,2,4"), revisionId);
     }
 
     private LifecycleChangeRequest changeRequest(final String reason, final String correlationId) {

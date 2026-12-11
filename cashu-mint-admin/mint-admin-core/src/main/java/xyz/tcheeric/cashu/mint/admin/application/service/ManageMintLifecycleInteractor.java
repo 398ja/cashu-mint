@@ -5,6 +5,7 @@ import static java.util.Objects.requireNonNull;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -23,6 +24,7 @@ import xyz.tcheeric.cashu.mint.admin.domain.Denominations;
 import xyz.tcheeric.cashu.mint.admin.domain.MintAggregate;
 import xyz.tcheeric.cashu.mint.admin.domain.MintId;
 import xyz.tcheeric.cashu.mint.admin.domain.NotificationPolicy;
+import xyz.tcheeric.cashu.mint.admin.domain.UpdatableConfigurationKeys;
 import xyz.tcheeric.cashu.mint.admin.domain.OperatorAccount;
 
 /**
@@ -108,7 +110,7 @@ public class ManageMintLifecycleInteractor extends AbstractUseCaseInteractor
 
             final AuditMetadata auditMetadata = createAuditMetadata(operatorId, LifecycleCommand.CREATE, requestId,
                 correlationId);
-            final Map<String, String> mergedParams = new java.util.HashMap<>(configParams);
+            final Map<String, String> mergedParams = new HashMap<>(configParams);
             mergedParams.put(CONFIG_VERSION_PARAMETER, versionTag);
             final ConfigurationSet configuration = new ConfigurationSet(INITIAL_REVISION,
                 Map.copyOf(mergedParams), auditMetadata);
@@ -134,13 +136,13 @@ public class ManageMintLifecycleInteractor extends AbstractUseCaseInteractor
                                                             final UUID requestId,
                                                             final String correlationId,
                                                             final Map<String, String> configParams) {
-        requireValidDenominations(configParams);
+        UpdatableConfigurationKeys.requireUpdatable(configParams);
         return transactionManager.execute(() -> {
             final MintAggregate current = loadExistingAggregate(mintId);
             final AuditMetadata auditMetadata = createAuditMetadata(operatorId,
                 LifecycleCommand.UPDATE_CONFIGURATION, requestId, correlationId);
             final ConfigurationRevisionId nextRevision = current.configurationSet().revisionId().next();
-            final Map<String, String> changedParams = new java.util.HashMap<>(configParams);
+            final Map<String, String> changedParams = new HashMap<>(configParams);
             changedParams.put(CONFIG_VERSION_PARAMETER, versionTag);
             final ConfigurationSet updatedConfiguration = current.configurationSet()
                 .updateParameters(changedParams, nextRevision, auditMetadata);

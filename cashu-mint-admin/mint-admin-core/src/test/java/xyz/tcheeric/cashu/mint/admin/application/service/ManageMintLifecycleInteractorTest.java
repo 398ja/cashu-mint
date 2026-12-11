@@ -142,6 +142,54 @@ class ManageMintLifecycleInteractorTest {
     }
 
     @Test
+    // Ensures a configuration update cannot change the unit of an existing mint.
+    void shouldRefuseAConfigurationUpdateThatChangesTheUnit() {
+        storeProvisionedMint("initial");
+
+        final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+            () -> interactor.handle(new ManageMintLifecycleRequest(MINT_ID, OPERATOR_ID,
+                LifecycleCommand.UPDATE_CONFIGURATION, "next", REQUEST_ID, CORRELATION_ID,
+                Map.of("cashu.unit", "usd"))));
+        assertTrue(failure.getMessage().contains("cashu.unit"));
+        assertTrue(eventPublisher.events.stream()
+            .noneMatch(event -> event.type() == MintLifecycleEventType.CONFIGURATION_UPDATED));
+    }
+
+    @Test
+    // Ensures a configuration update carrying an unknown key is refused.
+    void shouldRefuseAConfigurationUpdateWithAnUnknownKey() {
+        storeProvisionedMint("initial");
+
+        assertThrows(IllegalArgumentException.class, () -> interactor.handle(new ManageMintLifecycleRequest(
+            MINT_ID, OPERATOR_ID, LifecycleCommand.UPDATE_CONFIGURATION, "next", REQUEST_ID, CORRELATION_ID,
+            Map.of("cashu.denominations", "1,2", "maxPeers", "5"))));
+    }
+
+    @Test
+    // Ensures the fee, which only takes effect through an audited key rotation (ADR-0009), can be updated.
+    void shouldApplyAnInputFeeCarriedByAConfigurationUpdate() {
+        storeProvisionedMint("initial");
+
+        interactor.handle(new ManageMintLifecycleRequest(MINT_ID, OPERATOR_ID, LifecycleCommand.UPDATE_CONFIGURATION,
+            "next", REQUEST_ID, CORRELATION_ID, Map.of("cashu.input_fee_ppk", "200")));
+
+        assertEquals("200", mintRepository.lastSaved.configurationSet().parameters().get("cashu.input_fee_ppk"));
+    }
+
+    @Test
+    // Ensures a negative or non-numeric fee is refused.
+    void shouldRefuseAMalformedInputFee() {
+        storeProvisionedMint("initial");
+
+        assertThrows(IllegalArgumentException.class, () -> interactor.handle(new ManageMintLifecycleRequest(
+            MINT_ID, OPERATOR_ID, LifecycleCommand.UPDATE_CONFIGURATION, "next", REQUEST_ID, CORRELATION_ID,
+            Map.of("cashu.input_fee_ppk", "-1"))));
+        assertThrows(IllegalArgumentException.class, () -> interactor.handle(new ManageMintLifecycleRequest(
+            MINT_ID, OPERATOR_ID, LifecycleCommand.UPDATE_CONFIGURATION, "next", REQUEST_ID, CORRELATION_ID,
+            Map.of("cashu.input_fee_ppk", "lots"))));
+    }
+
+    @Test
     // Ensures a mint cannot be created with a denomination that is not a power of two.
     void shouldRefuseToCreateAMintWithANonPowerOfTwoDenomination() {
         assertThrows(IllegalArgumentException.class, () -> interactor.handle(new ManageMintLifecycleRequest(
