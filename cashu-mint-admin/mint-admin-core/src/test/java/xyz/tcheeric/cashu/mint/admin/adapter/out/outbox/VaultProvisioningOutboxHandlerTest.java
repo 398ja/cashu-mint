@@ -134,7 +134,7 @@ class VaultProvisioningOutboxHandlerTest {
         storeProvisioningMint();
         final AuditMetadata audit = new AuditMetadata("op", "config", CLOCK.instant());
         final ConfigurationSet config = new ConfigurationSet(ConfigurationRevisionId.of(1),
-            Map.of("version.tag", "v1", "cashu.unit", "usd", "cashu.denominations", "1,5,10"),
+            Map.of("version.tag", "v1", "cashu.unit", "usd", "cashu.denominations", "1,4,16"),
             audit);
         configSetRepository.save(MINT_ID, config);
         final OutboxMessage message = createdMessage(0);
@@ -142,7 +142,7 @@ class VaultProvisioningOutboxHandlerTest {
         handler.handle(message);
 
         assertThat(vaultPort.lastUnit).isEqualTo("usd");
-        assertThat(vaultPort.lastDenominations).containsExactly(1, 5, 10);
+        assertThat(vaultPort.lastDenominations).containsExactly(1, 4, 16);
     }
 
     @Test

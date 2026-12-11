@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -22,6 +21,7 @@ import xyz.tcheeric.cashu.mint.admin.application.port.out.VaultProvisioningPort;
 import xyz.tcheeric.cashu.mint.admin.application.service.ExecuteOperationalControlsInteractor;
 import xyz.tcheeric.cashu.mint.admin.domain.AuditMetadata;
 import xyz.tcheeric.cashu.mint.admin.domain.ConfigurationSet;
+import xyz.tcheeric.cashu.mint.admin.domain.Denominations;
 import xyz.tcheeric.cashu.mint.admin.domain.LifecycleState;
 import xyz.tcheeric.cashu.mint.admin.domain.MintAggregate;
 import xyz.tcheeric.cashu.mint.admin.domain.MintId;
@@ -337,11 +337,7 @@ public class VaultProvisioningOutboxHandler implements OutboxMessageHandler {
             final ConfigurationSet latest = configs.getLast();
             final String denomStr = latest.parameters().get(CONFIG_DENOMINATIONS);
             if (denomStr != null && !denomStr.isBlank()) {
-                return Arrays.stream(denomStr.split(","))
-                    .map(String::trim)
-                    .filter(s -> !s.isEmpty())
-                    .map(Integer::parseInt)
-                    .toList();
+                return Denominations.parse(denomStr).amounts();
             }
         }
         return DEFAULT_DENOMINATIONS;

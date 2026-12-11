@@ -199,13 +199,15 @@ public class AdminLifecycleService {
     public LifecycleActionResponse updateMint(final String mintId, final UpdateMintRequest request) {
         Objects.requireNonNull(request, "request");
         final String versionTag = extractVersionTag(request.configuration(), request.revisionId());
+        final java.util.Map<String, String> configParams = extractConfigurationParameters(request.configuration());
         final ManageMintLifecycleRequest useCaseRequest = new ManageMintLifecycleRequest(
             mintId,
             operatorIdentity.currentOperatorId(),
             LifecycleCommand.UPDATE_CONFIGURATION,
             versionTag,
             null,
-            null
+            null,
+            configParams
         );
         try {
             final ManageMintLifecycleResponse response = lifecycleUseCase.handle(useCaseRequest);

@@ -7,6 +7,8 @@ All notable changes to the Cashu Mint will be documented in this file.
 ### Fixed
 
 - `POST /v1/swap` no longer answers 500 with a `NullPointerException` when signing is refused by an error carrying no code (e.g. the key vault's "Key not found for amount" for a denomination the keyset lacks). The racing-replay check is null-safe and uncoded vault key refusals are mapped to `sign_private_key_not_found`.
+- mint-admin refuses `cashu.denominations` values that are not distinct positive powers of two on mint create, configuration update, provisioning and rotation. A typo such as `4016` for `4096` previously produced a keyset that could not sign wallet amounts (preprod swap 500).
+- `PUT /admin/lifecycle/mints/{mintId}` now applies the configuration parameters it carries (previously only the version tag), so a mistyped denomination list can be corrected before a key rotation.
 
 ## [0.51.2] - 2026-12-04
 

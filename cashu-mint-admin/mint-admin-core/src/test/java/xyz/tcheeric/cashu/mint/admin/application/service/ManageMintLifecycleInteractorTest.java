@@ -117,6 +117,40 @@ class ManageMintLifecycleInteractorTest {
     }
 
     @Test
+    // Ensures a configuration update applies the denominations it carries, so a mistyped list can be corrected.
+    void shouldApplyDenominationsCarriedByAConfigurationUpdate() {
+        storeProvisionedMint("initial");
+
+        interactor.handle(new ManageMintLifecycleRequest(MINT_ID, OPERATOR_ID, LifecycleCommand.UPDATE_CONFIGURATION,
+            "next", REQUEST_ID, CORRELATION_ID, Map.of("cashu.denominations", "1,2,4,4096")));
+
+        assertEquals("1,2,4,4096",
+            mintRepository.lastSaved.configurationSet().parameters().get("cashu.denominations"));
+        assertEquals("next", mintRepository.lastSaved.configurationSet().parameters().get("version.tag"));
+    }
+
+    @Test
+    // Ensures a configuration update holding a denomination that is not a power of two is refused unchanged.
+    void shouldRefuseAConfigurationUpdateWithANonPowerOfTwoDenomination() {
+        storeProvisionedMint("initial");
+
+        assertThrows(IllegalArgumentException.class, () -> interactor.handle(new ManageMintLifecycleRequest(
+            MINT_ID, OPERATOR_ID, LifecycleCommand.UPDATE_CONFIGURATION, "next", REQUEST_ID, CORRELATION_ID,
+            Map.of("cashu.denominations", "1,2,4016"))));
+        assertTrue(eventPublisher.events.stream()
+            .noneMatch(event -> event.type() == MintLifecycleEventType.CONFIGURATION_UPDATED));
+    }
+
+    @Test
+    // Ensures a mint cannot be created with a denomination that is not a power of two.
+    void shouldRefuseToCreateAMintWithANonPowerOfTwoDenomination() {
+        assertThrows(IllegalArgumentException.class, () -> interactor.handle(new ManageMintLifecycleRequest(
+            MINT_ID, OPERATOR_ID, LifecycleCommand.CREATE, "v1", REQUEST_ID, CORRELATION_ID,
+            Map.of("cashu.denominations", "1,2,4,2048,4016"))));
+        assertTrue(eventPublisher.events.isEmpty());
+    }
+
+    @Test
     // Ensures configuration updates fail when the mint aggregate is missing.
     void shouldRejectConfigurationUpdateForMissingMint() {
         final ManageMintLifecycleRequest request = request(LifecycleCommand.UPDATE_CONFIGURATION, "stale");
