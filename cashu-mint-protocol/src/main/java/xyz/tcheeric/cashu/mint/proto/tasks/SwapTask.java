@@ -241,7 +241,7 @@ public class SwapTask<T extends Secret> extends InstrumentedTask<PostSwapRespons
                 replay.remember(response);
                 return response;
             } catch (CashuErrorException refusal) {
-                if (!REFUSALS_OF_A_RACING_REPLAY.contains(refusal.getErrorCode())) {
+                if (!isRefusalOfARacingReplay(refusal)) {
                     throw refusal;
                 }
                 racingRefusal = refusal;
@@ -250,6 +250,16 @@ public class SwapTask<T extends Secret> extends InstrumentedTask<PostSwapRespons
         // Outside the lock on purpose: a different request for the same inputs on this instance
         // must be refused at once, not queue behind this replay's wait (issue #519).
         return awaitOriginalOrRethrow(racingRefusal, hold, replay);
+    }
+
+    /**
+     * A refusal without an error code (raised by a collaborator that only supplied a message) is
+     * never a racing replay's refusal. Asked explicitly because {@code Set.of(...).contains(null)}
+     * throws, which turned such a refusal into an opaque 500 and hid its message.
+     */
+    private static boolean isRefusalOfARacingReplay(CashuErrorException refusal) {
+        CashuErrorCode code = refusal.getErrorCode();
+        return code != null && REFUSALS_OF_A_RACING_REPLAY.contains(code);
     }
 
     /**

@@ -159,12 +159,27 @@ public final class MintProtocolUtil {
                             java.math.BigInteger.valueOf(amount), k.keySetUuid());
                     return PrivateKey.fromString(keyEntity.getPrivateKey());
                 } catch (CashuErrorException e) {
-                    throw new KeyLoadException(e);
+                    throw new KeyLoadException(withErrorCode(e));
                 }
             });
         } catch (KeyLoadException e) {
             throw e.cause;
         }
+    }
+
+    /**
+     * The key vault reports a keyset with no key for the requested amount as a bare message with
+     * no error code. Give it {@code sign_private_key_not_found} so callers and wallets receive a
+     * coded Cashu error rather than an exception nothing can classify.
+     */
+    static CashuErrorException withErrorCode(@NonNull CashuErrorException vaultRefusal) {
+        if (vaultRefusal.getErrorCode() != null) {
+            return vaultRefusal;
+        }
+        CashuErrorException coded = new CashuErrorException(CashuErrorCode.sign_private_key_not_found,
+                vaultRefusal.getMessage());
+        coded.initCause(vaultRefusal);
+        return coded;
     }
 
     private record PrivateKeyCacheKey(String keySetUuid, int amount) {}

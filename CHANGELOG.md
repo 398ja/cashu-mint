@@ -4,6 +4,10 @@ All notable changes to the Cashu Mint will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `POST /v1/swap` no longer answers 500 with a `NullPointerException` when signing is refused by an error carrying no code (e.g. the key vault's "Key not found for amount" for a denomination the keyset lacks). The racing-replay check is null-safe and uncoded vault key refusals are mapped to `sign_private_key_not_found`.
+
 ## [0.51.2] - 2026-12-04
 
 ### Performance
