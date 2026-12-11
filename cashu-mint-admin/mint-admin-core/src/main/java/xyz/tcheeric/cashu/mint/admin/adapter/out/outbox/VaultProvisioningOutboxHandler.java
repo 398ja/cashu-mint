@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Clock;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -22,6 +21,7 @@ import xyz.tcheeric.cashu.mint.admin.application.port.out.VaultProvisioningPort;
 import xyz.tcheeric.cashu.mint.admin.application.service.ExecuteOperationalControlsInteractor;
 import xyz.tcheeric.cashu.mint.admin.domain.AuditMetadata;
 import xyz.tcheeric.cashu.mint.admin.domain.ConfigurationSet;
+import xyz.tcheeric.cashu.mint.admin.domain.Denominations;
 import xyz.tcheeric.cashu.mint.admin.domain.LifecycleState;
 import xyz.tcheeric.cashu.mint.admin.domain.MintAggregate;
 import xyz.tcheeric.cashu.mint.admin.domain.MintId;
@@ -180,7 +180,15 @@ public class VaultProvisioningOutboxHandler implements OutboxMessageHandler {
         }
 
         final String unit = resolveUnit(mintId);
-        final List<Integer> denominations = resolveDenominations(mintId);
+        final List<Integer> denominations;
+        try {
+            denominations = resolveDenominations(mintId);
+        } catch (final InvalidDenominationsConfigurationException e) {
+            // Retrying cannot help until the operator corrects the list, so the rotation is
+            // recorded as failed and the message completed; the operator rotates again after the PUT.
+            recordRotationOutcome(controlId, "KEY_ROTATION_FAILED", e.getMessage());
+            return;
+        }
         // Read fresh, because a rotation is how a fee changes (ADR-0009): the operator
         // updates the configured fee and rotates, and the replacement keyset carries the
         // new one while the keyset it supersedes goes on redeeming at the old.
@@ -337,14 +345,25 @@ public class VaultProvisioningOutboxHandler implements OutboxMessageHandler {
             final ConfigurationSet latest = configs.getLast();
             final String denomStr = latest.parameters().get(CONFIG_DENOMINATIONS);
             if (denomStr != null && !denomStr.isBlank()) {
-                return Arrays.stream(denomStr.split(","))
-                    .map(String::trim)
-                    .filter(s -> !s.isEmpty())
-                    .map(Integer::parseInt)
-                    .toList();
+                return parseStoredDenominations(mintId, denomStr);
             }
         }
         return DEFAULT_DENOMINATIONS;
+    }
+
+    /**
+     * Legacy mints may store a list that is not powers of two. Their existing keysets keep serving,
+     * since the protocol mint never reads this value; only deriving a new keyset is refused.
+     */
+    private static List<Integer> parseStoredDenominations(final MintId mintId, final String stored) {
+        try {
+            return Denominations.parse(stored).amounts();
+        } catch (final IllegalArgumentException e) {
+            final InvalidDenominationsConfigurationException coded =
+                new InvalidDenominationsConfigurationException(mintId, e);
+            log.error(coded.getMessage());
+            throw coded;
+        }
     }
 
     /**

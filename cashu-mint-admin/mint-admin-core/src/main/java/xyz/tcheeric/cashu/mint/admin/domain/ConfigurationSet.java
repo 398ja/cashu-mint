@@ -56,4 +56,21 @@ public class ConfigurationSet {
         updated.put(requireNonBlank(key, "parameter key"), requireNonBlank(value, "parameter value"));
         return new ConfigurationSet(revision, updated, Objects.requireNonNull(metadata, "audit metadata must not be null"));
     }
+
+    /**
+     * @return a new revision with every given parameter set, keeping the others
+     */
+    public ConfigurationSet updateParameters(final Map<String, String> changes,
+                                             final ConfigurationRevisionId nextRevision,
+                                             final AuditMetadata metadata) {
+        final ConfigurationRevisionId revision = Objects.requireNonNull(nextRevision, "next revision must not be null");
+        if (!revision.isAfter(this.revisionId)) {
+            throw new IllegalArgumentException("next revision must be greater than current revision");
+        }
+        final Map<String, String> updated = new LinkedHashMap<>(parameters);
+        Objects.requireNonNull(changes, "changes must not be null")
+            .forEach((key, value) -> updated.put(requireNonBlank(key, "parameter key"),
+                requireNonBlank(value, "parameter value")));
+        return new ConfigurationSet(revision, updated, Objects.requireNonNull(metadata, "audit metadata must not be null"));
+    }
 }

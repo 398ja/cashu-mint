@@ -5,6 +5,7 @@ import static java.util.Objects.requireNonNull;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -19,9 +20,11 @@ import xyz.tcheeric.cashu.mint.admin.application.port.out.TransactionManager;
 import xyz.tcheeric.cashu.mint.admin.domain.AuditMetadata;
 import xyz.tcheeric.cashu.mint.admin.domain.ConfigurationRevisionId;
 import xyz.tcheeric.cashu.mint.admin.domain.ConfigurationSet;
+import xyz.tcheeric.cashu.mint.admin.domain.Denominations;
 import xyz.tcheeric.cashu.mint.admin.domain.MintAggregate;
 import xyz.tcheeric.cashu.mint.admin.domain.MintId;
 import xyz.tcheeric.cashu.mint.admin.domain.NotificationPolicy;
+import xyz.tcheeric.cashu.mint.admin.domain.UpdatableConfigurationKeys;
 import xyz.tcheeric.cashu.mint.admin.domain.OperatorAccount;
 
 /**
@@ -70,11 +73,20 @@ public class ManageMintLifecycleInteractor extends AbstractUseCaseInteractor
 
         return switch (command) {
             case CREATE -> createMint(mintId, operatorId, versionTag, requestId, correlationId, configParams);
-            case UPDATE_CONFIGURATION -> updateConfiguration(mintId, operatorId, versionTag, requestId, correlationId);
+            case UPDATE_CONFIGURATION -> updateConfiguration(mintId, operatorId, versionTag, requestId, correlationId,
+                configParams);
             case PAUSE -> pauseMint(mintId, operatorId, versionTag, requestId, correlationId);
             case RESUME -> resumeMint(mintId, operatorId, versionTag, requestId, correlationId);
             case RETIRE -> retireMint(mintId, operatorId, versionTag, requestId, correlationId);
         };
+    }
+
+    /** Refuses a denomination list a keyset could not sign wallet amounts with, before any state changes. */
+    private static void requireValidDenominations(final Map<String, String> configParams) {
+        final String denominations = configParams.get(Denominations.CONFIG_KEY);
+        if (denominations != null) {
+            Denominations.parse(denominations);
+        }
     }
 
     private ManageMintLifecycleResponse createMint(final MintId mintId,
@@ -83,6 +95,7 @@ public class ManageMintLifecycleInteractor extends AbstractUseCaseInteractor
                                                    final UUID requestId,
                                                    final String correlationId,
                                                    final Map<String, String> configParams) {
+        requireValidDenominations(configParams);
         return transactionManager.execute(() -> {
             if (mintRepository.findById(mintId).isPresent()) {
                 throw new IllegalStateException("mint already exists: " + mintId.asString());
@@ -97,7 +110,7 @@ public class ManageMintLifecycleInteractor extends AbstractUseCaseInteractor
 
             final AuditMetadata auditMetadata = createAuditMetadata(operatorId, LifecycleCommand.CREATE, requestId,
                 correlationId);
-            final Map<String, String> mergedParams = new java.util.HashMap<>(configParams);
+            final Map<String, String> mergedParams = new HashMap<>(configParams);
             mergedParams.put(CONFIG_VERSION_PARAMETER, versionTag);
             final ConfigurationSet configuration = new ConfigurationSet(INITIAL_REVISION,
                 Map.copyOf(mergedParams), auditMetadata);
@@ -121,14 +134,18 @@ public class ManageMintLifecycleInteractor extends AbstractUseCaseInteractor
                                                             final UUID operatorId,
                                                             final String versionTag,
                                                             final UUID requestId,
-                                                            final String correlationId) {
+                                                            final String correlationId,
+                                                            final Map<String, String> configParams) {
+        UpdatableConfigurationKeys.requireUpdatable(configParams);
         return transactionManager.execute(() -> {
             final MintAggregate current = loadExistingAggregate(mintId);
             final AuditMetadata auditMetadata = createAuditMetadata(operatorId,
                 LifecycleCommand.UPDATE_CONFIGURATION, requestId, correlationId);
             final ConfigurationRevisionId nextRevision = current.configurationSet().revisionId().next();
+            final Map<String, String> changedParams = new HashMap<>(configParams);
+            changedParams.put(CONFIG_VERSION_PARAMETER, versionTag);
             final ConfigurationSet updatedConfiguration = current.configurationSet()
-                .updateParameter(CONFIG_VERSION_PARAMETER, versionTag, nextRevision, auditMetadata);
+                .updateParameters(changedParams, nextRevision, auditMetadata);
             final MintAggregate updated = current.updateConfiguration(updatedConfiguration, auditMetadata);
             mintRepository.save(updated);
             configurationSetRepository.save(mintId, updatedConfiguration);

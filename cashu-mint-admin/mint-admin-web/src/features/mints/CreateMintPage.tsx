@@ -164,7 +164,7 @@ export function CreateMintPage() {
             placeholder="1,2,4,8,16,32,64,128"
             className="w-full rounded border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-600 focus:outline-none font-mono"
           />
-          <span className="text-xs text-zinc-500">Comma-separated integer denominations</span>
+          <span className="text-xs text-zinc-500">Comma-separated powers of two (1, 2, 4, ...); other values are refused</span>
         </div>
 
         {/* Configuration */}
