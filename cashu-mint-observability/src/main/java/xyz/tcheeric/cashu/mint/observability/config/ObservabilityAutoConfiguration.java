@@ -220,6 +220,19 @@ public class ObservabilityAutoConfiguration {
     }
 
     /**
+     * Registers the growth and activation gauge recorder for the aggregate-only poller in
+     * {@code cashu-mint-jpa} (imani-deploy#684).
+     *
+     * @param registry the Micrometer registry
+     * @return the growth metrics recorder
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public xyz.tcheeric.cashu.mint.proto.metrics.GrowthMetricsRecorder growthMetricsRecorder(MeterRegistry registry) {
+        return new xyz.tcheeric.cashu.mint.observability.metrics.MicrometerGrowthMetricsRecorder(registry);
+    }
+
+    /**
      * Registers the NUT-12 DLEQ recorder so a proof-generation failure — which
      * now fails the signing request rather than degrading it (issue #389) — is
      * countable and alertable.
