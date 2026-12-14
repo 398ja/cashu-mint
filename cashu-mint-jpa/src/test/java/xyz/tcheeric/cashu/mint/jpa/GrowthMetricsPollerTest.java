@@ -59,6 +59,62 @@ class GrowthMetricsPollerTest {
         assertThat(GrowthMetricsPoller.suppressed(5, 0.5)).isEqualTo(0.5);
     }
 
+    @Test
+    void mapsEveryQueryRowIntoItsGauges() throws Exception {
+        java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        org.mockito.Mockito.when(rs.getLong(org.mockito.ArgumentMatchers.anyInt())).thenReturn(6L);
+        org.mockito.Mockito.when(rs.getDouble(org.mockito.ArgumentMatchers.anyInt())).thenReturn(0.25);
+        org.mockito.Mockito.when(rs.wasNull()).thenReturn(false);
+        org.mockito.Mockito.when(rs.getString(1)).thenReturn("eur");
+        Recorder recorder = new Recorder();
+        GrowthMetricsPoller poller = new GrowthMetricsPoller(oneRow(rs), recorder, Clock.fixed(NOW, ZoneOffset.UTC));
+
+        poller.poll();
+
+        assertThat(recorder.failures).isZero();
+        assertThat(recorder.polled).isEqualTo(NOW.getEpochSecond());
+        assertThat(poller.value("imani_growth_shops", "step", "issued")).isEqualTo(6.0);
+        assertThat(poller.value("imani_growth_cohort_retention", "age", "4w")).isEqualTo(1.0);
+        assertThat(poller.value("imani_growth_redemption_top5_share", "measure", "count")).isEqualTo(0.25);
+        assertThat(poller.value("imani_growth_vouchers", "unit", "eur", "state", "issued")).isEqualTo(6.0);
+        assertThat(poller.value("imani_growth_voucher_redemption_seconds", "milestone", "full", "quantile", "0.5"))
+                .isEqualTo(0.25);
+    }
+
+    @Test
+    void sqlNullReadsNaN() {
+        java.sql.ResultSet rs = org.mockito.Mockito.mock(java.sql.ResultSet.class);
+        try {
+            org.mockito.Mockito.when(rs.wasNull()).thenReturn(true);
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
+        GrowthMetricsPoller poller = new GrowthMetricsPoller(oneRow(rs), new Recorder(), Clock.fixed(NOW, ZoneOffset.UTC));
+
+        poller.poll();
+
+        assertThat(poller.value("imani_growth_first_redemption_seconds", "quantile", "0.5")).isNaN();
+    }
+
+    /** A JdbcTemplate that hands every query the same single row. */
+    private static JdbcTemplate oneRow(java.sql.ResultSet rs) {
+        return new JdbcTemplate() {
+            @Override
+            public void query(String sql, org.springframework.jdbc.core.RowCallbackHandler rch, Object... args) {
+                try {
+                    rch.processRow(rs);
+                } catch (java.sql.SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+
+            @Override
+            public void query(String sql, org.springframework.jdbc.core.RowCallbackHandler rch) {
+                query(sql, rch, new Object[0]);
+            }
+        };
+    }
+
     static final class Recorder implements GrowthMetricsRecorder {
         final List<String> names = new ArrayList<>();
         final List<String> tags = new ArrayList<>();
