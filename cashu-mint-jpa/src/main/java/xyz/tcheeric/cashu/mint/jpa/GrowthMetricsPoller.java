@@ -18,6 +18,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -48,6 +49,16 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>Failure keeps the last values and counts {@code imani_business_metrics_poll_failures_total},
  * so the existing {@code BusinessMetricsStale} alert covers this poller too. Single instance, as
  * {@link InvariantGaugePoller}.
+ *
+ * <p>{@code voucher_quote.voucher_id} is stored lower-cased, the redemption ledger keeps the id as
+ * written in the signed secret, so every ledger-side join lower-cases it. Ledger rows with no quote
+ * (stall-issued vouchers) are excluded by the inner join. "Fully redeemed at" is
+ * {@code voucher_redemption.updated_at}, which moves if the row is touched later.
+ *
+ * <p>Every statement has a {@link #QUERY_TIMEOUT_SECONDS} timeout: the poller runs on the shared
+ * scheduler thread with the saga and funding reconcilers, and must not hold it on a slow scan.
+ * Gauges read NaN until the first successful poll, so a restart shows no value rather than a
+ * fake zero that {@code delta()} panels would read as a step.
  */
 @Slf4j
 @Component
@@ -58,6 +69,8 @@ public class GrowthMetricsPoller {
     static final int MIN_GROUP = 5;
     static final Duration STALL_AFTER_ISSUE = Duration.ofDays(30);
     static final Duration WEEK = Duration.ofDays(7);
+    /** As {@code VoucherRecordReader.TIMEOUT_SECONDS}. */
+    static final int QUERY_TIMEOUT_SECONDS = 10;
 
     private static final String ISSUED = """
             SELECT vq.merchant_id AS m, vq.voucher_id, vq.unit, vq.face_value, vq.lifecycle_state,
@@ -67,9 +80,9 @@ public class GrowthMetricsPoller {
              WHERE vq.lifecycle_state IN ('ISSUED', 'EXPIRED') AND vq.merchant_id IS NOT NULL""";
 
     private static final String CLAIMS = """
-            SELECT vq.merchant_id AS m, c.voucher_id, c.sats, c.redeemer_digest, c.created_at AS at
+            SELECT vq.merchant_id AS m, lower(c.voucher_id) AS voucher_id, c.sats, c.redeemer_digest, c.created_at AS at
               FROM voucher_redemption_claim c
-              JOIN voucher_quote vq ON vq.voucher_id = c.voucher_id
+              JOIN voucher_quote vq ON vq.voucher_id = lower(c.voucher_id)
              WHERE c.state = 'CLAIMED' AND vq.merchant_id IS NOT NULL""";
 
     /** Funnel steps, stalled shops and first issue to first redemption, per shop. */
@@ -99,7 +112,7 @@ public class GrowthMetricsPoller {
             + " COUNT(cc.n), COUNT(*) FILTER (WHERE vr.cap_sats IS NOT NULL AND vr.redeemed_sats >= vr.cap_sats),"
             + " COUNT(*) FILTER (WHERE cc.n > 1)"
             + " FROM (" + ISSUED + ") i LEFT JOIN cc ON cc.voucher_id = i.voucher_id"
-            + " LEFT JOIN voucher_redemption vr ON vr.voucher_id = i.voucher_id GROUP BY i.unit";
+            + " LEFT JOIN voucher_redemption vr ON lower(vr.voucher_id) = i.voucher_id GROUP BY i.unit";
 
     /** Median time from issue to first redemption and to full redemption, per voucher. */
     static final String TIMING_SQL = "WITH cc AS (SELECT voucher_id, MIN(at) AS first_at FROM (" + CLAIMS
@@ -109,7 +122,7 @@ public class GrowthMetricsPoller {
             + " percentile_cont(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM vr.updated_at - i.at))"
             + "   FILTER (WHERE vr.cap_sats IS NOT NULL AND vr.redeemed_sats >= vr.cap_sats)"
             + " FROM (" + ISSUED + ") i LEFT JOIN cc ON cc.voucher_id = i.voucher_id"
-            + " LEFT JOIN voucher_redemption vr ON vr.voucher_id = i.voucher_id";
+            + " LEFT JOIN voucher_redemption vr ON lower(vr.voucher_id) = i.voucher_id";
 
     /** Share of redemptions, by count and by value, at the five busiest shops, and how many shops there are. */
     static final String CONCENTRATION_SQL = "WITH per AS (SELECT m, COUNT(*) AS n, SUM(sats) AS v FROM (" + CLAIMS
@@ -139,12 +152,16 @@ public class GrowthMetricsPoller {
 
     GrowthMetricsPoller(JdbcTemplate jdbc, GrowthMetricsRecorder recorder, Clock clock) {
         this.jdbc = jdbc;
+        this.jdbc.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
         this.recorder = recorder;
         this.clock = clock;
         bindFixedGauges();
     }
 
-    /** Bound eagerly so a zero on the dashboard is a real zero, not a missing series. */
+    /**
+     * Bound eagerly so the series exist from startup, but at NaN until the first successful poll:
+     * a zero on the dashboard is then always a real zero, never a placeholder.
+     */
     private void bindFixedGauges() {
         for (String step : new String[] {"issued", "redeemed"}) {
             gauge("imani_growth_shops", "Shops that reached this activation step", "step", step);
@@ -177,7 +194,7 @@ public class GrowthMetricsPoller {
     }
 
     /** Re-derive every gauge. Never throws: a failure keeps the last values and is counted. */
-    @Scheduled(fixedDelayString = "${cashu.mint.growth-metrics.poll-interval:PT60S}",
+    @Scheduled(fixedDelayString = "${cashu.mint.growth-metrics.poll-interval:PT5M}",
             initialDelayString = "${cashu.mint.growth-metrics.initial-delay:PT30S}")
     public void poll() {
         Instant now = clock.instant();
@@ -254,7 +271,7 @@ public class GrowthMetricsPoller {
     }
 
     private void pollRedeemers() {
-        Map<String, Long> seen = new ConcurrentHashMap<>();
+        Map<String, Long> seen = new HashMap<>();
         jdbc.query(REDEEMERS_SQL, rs -> {
             seen.put(rs.getString(1), rs.getLong(2));
         });
@@ -283,7 +300,7 @@ public class GrowthMetricsPoller {
     /** Binds on first sight, so per-unit series appear when a unit first issues. */
     private AtomicReference<Double> gauge(String name, String description, String... tags) {
         return gauges.computeIfAbsent(name + Arrays.toString(tags), key -> {
-            AtomicReference<Double> ref = new AtomicReference<>(0.0);
+            AtomicReference<Double> ref = new AtomicReference<>(Double.NaN);
             recorder.bind(name, description != null ? description : name, ref::get, tags);
             return ref;
         });

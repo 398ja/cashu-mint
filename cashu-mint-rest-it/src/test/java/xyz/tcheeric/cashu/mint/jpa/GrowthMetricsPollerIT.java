@@ -120,6 +120,27 @@ class GrowthMetricsPollerIT extends AbstractMintDurableIT {
     }
 
     @Test
+    void aLedgerIdWrittenUpperCaseStillMatchesItsLowerCasedQuote() {
+        // voucher_quote keeps the id lower-cased; the ledger keeps it as written in the signed secret.
+        voucher("qu1", "0a1b2c3d-eeee-4fff-8aaa-bbbbccccdddd", "shop-u", "eur", 400, "EXPIRED", days(10));
+        claim("cu1", "0A1B2C3D-EEEE-4FFF-8AAA-BBBBCCCCDDDD", 150, "wallet-u", days(9));
+        claim("cu2", "0A1B2C3D-EEEE-4FFF-8AAA-BBBBCCCCDDDD", 250, "wallet-u", days(8));
+        redemption("0A1B2C3D-EEEE-4FFF-8AAA-BBBBCCCCDDDD", 400, 400, days(8));
+
+        poller.poll();
+
+        assertThat(poller.value("imani_growth_shops", "step", "redeemed")).isEqualTo(1.0);
+        assertThat(poller.value("imani_growth_vouchers", "unit", "eur", "state", "redeemed")).isEqualTo(1.0);
+        assertThat(poller.value("imani_growth_vouchers", "unit", "eur", "state", "redeemed_in_parts")).isEqualTo(1.0);
+        assertThat(poller.value("imani_growth_vouchers", "unit", "eur", "state", "redeemed_fully")).isEqualTo(1.0);
+        // Redeemed, so not breakage even though the quote expired.
+        assertThat(poller.value("imani_growth_vouchers", "unit", "eur", "state", "expired_unspent")).isZero();
+        assertThat(poller.value("imani_growth_voucher_face_value", "unit", "eur", "state", "expired_unspent")).isZero();
+        assertThat(poller.value("imani_growth_voucher_redemption_seconds", "milestone", "full", "quantile", "0.5"))
+                .isEqualTo((double) Duration.ofDays(2).toSeconds());
+    }
+
+    @Test
     void noLabelEverCarriesAnIdentifier() {
         voucher("qa1", "va1", "shop-secret", "eur", 1000, "ISSUED", days(3));
         claim("ca1", "va1", 300, "wallet-secret", days(1));

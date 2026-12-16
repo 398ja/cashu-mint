@@ -31,6 +31,16 @@ class GrowthMetricsPollerTest {
     }
 
     @Test
+    void everyStatementHasAQueryTimeoutAndSeriesReadNaNUntilTheFirstPoll() {
+        JdbcTemplate jdbc = new JdbcTemplate();
+        GrowthMetricsPoller poller = new GrowthMetricsPoller(jdbc, new Recorder(), Clock.fixed(NOW, ZoneOffset.UTC));
+
+        assertThat(jdbc.getQueryTimeout()).isEqualTo(GrowthMetricsPoller.QUERY_TIMEOUT_SECONDS).isEqualTo(10);
+        assertThat(poller.value("imani_growth_shops", "step", "issued")).isNaN();
+        assertThat(poller.value("imani_growth_redeemers", "redemptions", "1")).isNaN();
+    }
+
+    @Test
     void aFailingQueryKeepsTheLastValuesAndCountsAFailure() {
         Recorder recorder = new Recorder();
         JdbcTemplate failing = new JdbcTemplate() {
@@ -50,7 +60,8 @@ class GrowthMetricsPollerTest {
 
         assertThat(recorder.failures).isEqualTo(1);
         assertThat(recorder.polled).isZero();
-        assertThat(poller.value("imani_growth_shops", "step", "issued")).isZero();
+        // Never polled successfully: still NaN, not a fake zero.
+        assertThat(poller.value("imani_growth_shops", "step", "issued")).isNaN();
     }
 
     @Test
