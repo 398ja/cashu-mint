@@ -41,13 +41,8 @@ public class DefaultProofVaultService implements ProofVaultService {
 
     @Override
     public ProofEntity retrieveProof(UUID mintId, ProofSecret secret) throws CashuErrorException {
-        try {
-            return firstStoredUnderAnyKey(mintId, secret);
-        } catch (CashuErrorException e) {
-            // Log and return null so callers can treat missing/errored lookups as no-proof-found
-            log.warn("DefaultProofVaultService: failed to retrieve proof for secret {}: {}", secret, e.getMessage());
-            return null;
-        }
+        // A failed read propagates: null means "not recorded", which callers read as UNSPENT (#607).
+        return firstStoredUnderAnyKey(mintId, secret);
     }
 
     /**
@@ -128,13 +123,9 @@ public class DefaultProofVaultService implements ProofVaultService {
 
     @Override
     public ProofEntity retrieveProof(StorageKey key) throws CashuErrorException {
-        try {
-            // The key is already the stored point, so the vault is queried with it as-is.
-            return readByKey.read(key.hex());
-        } catch (CashuErrorException e) {
-            log.warn("DefaultProofVaultService: failed to retrieve proof by Y {}: {}", key, e.getMessage());
-            return null;
-        }
+        // The key is already the stored point, so the vault is queried with it as-is. A failed read
+        // propagates rather than returning null: null means UNSPENT to checkstate and NUT-17 (#607).
+        return readByKey.read(key.hex());
     }
 
     // ---------------------------------------------------------------
