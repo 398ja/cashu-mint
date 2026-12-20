@@ -45,6 +45,8 @@ class VaultErrorNeverReadsAsUnspentTest {
 
     private static final DefaultProofVaultService FAILING_VAULT = new DefaultProofVaultService(y -> {
         throw new CashuErrorException(CashuErrorCode.internal_error, "vault unavailable");
+    }, (mintId, ys) -> {
+        throw new CashuErrorException(CashuErrorCode.internal_error, "vault unavailable");
     });
 
     @Test

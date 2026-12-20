@@ -25,18 +25,29 @@ public class DefaultProofVaultService implements ProofVaultService {
         ProofEntity read(String yHex) throws CashuErrorException;
     }
 
+    /**
+     * The vault read behind {@link #recordedProofs}: this mint's rows under any of the keys. A
+     * failed read throws.
+     */
+    @FunctionalInterface
+    public interface BulkProofLookup {
+        java.util.List<ProofEntity> lookup(String mintId, java.util.List<String> yHexes) throws CashuErrorException;
+    }
+
     private final ProofReadByKey readByKey;
+    private final BulkProofLookup bulkLookup;
 
     public DefaultProofVaultService() {
-        this(DBProofVault::retrieveProof);
+        this(DBProofVault::retrieveProof, DBProofVault::lookup);
     }
 
     /**
-     * Reads proofs by key through {@code readByKey} instead of the vault REST client, so a test can
-     * make the vault fail on whichever thread the caller runs the lookup.
+     * Reads proofs through {@code readByKey} and {@code bulkLookup} instead of the vault REST
+     * client, so a test can make the vault fail on whichever thread the caller runs the lookup.
      */
-    public DefaultProofVaultService(ProofReadByKey readByKey) {
+    public DefaultProofVaultService(ProofReadByKey readByKey, BulkProofLookup bulkLookup) {
         this.readByKey = readByKey;
+        this.bulkLookup = bulkLookup;
     }
 
     @Override
@@ -84,7 +95,7 @@ public class DefaultProofVaultService implements ProofVaultService {
         if (keys.isEmpty()) {
             return java.util.List.of();
         }
-        return DBProofVault.lookup(mintId.toString(), keys.stream().map(StorageKey::hex).distinct().toList());
+        return bulkLookup.lookup(mintId.toString(), keys.stream().map(StorageKey::hex).distinct().toList());
     }
 
     /**

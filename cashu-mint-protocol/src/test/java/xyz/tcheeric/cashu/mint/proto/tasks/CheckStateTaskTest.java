@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -45,7 +46,8 @@ public class CheckStateTaskTest {
 
         ProofVaultService proofVaultService = Mockito.mock(ProofVaultService.class);
         ProofEntity proofEntity = Mockito.mock(ProofEntity.class);
-        when(proofVaultService.retrieveProof(StorageKey.of(secret))).thenReturn(proofEntity);
+        when(proofEntity.getSecret()).thenReturn(secret.toString());
+        when(proofVaultService.recordedProofs(any(UUID.class), eq(List.of(StorageKey.of(secret))))).thenReturn(List.of(proofEntity));
         when(proofEntity.getState()).thenReturn(ProofEntity.STATE_PENDING);
         when(proofEntity.getWitness()).thenReturn("wit");
 
@@ -53,7 +55,7 @@ public class CheckStateTaskTest {
         PostCheckStateResponse response = task.execute();
 
         verify(mintVaultService).load(mintEntity, false, true);
-        verify(proofVaultService).retrieveProof(StorageKey.of(secret));
+        verify(proofVaultService).recordedProofs(mintId, List.of(StorageKey.of(secret)));
 
         assertEquals(1, response.getStates().size());
         PostCheckStateResponse.ResponseState state = response.getStates().get(0);
@@ -78,7 +80,7 @@ public class CheckStateTaskTest {
 
         // Mock the ProofVaultService to throw a runtime error
         ProofVaultService proofVaultService = Mockito.mock(ProofVaultService.class);
-        when(proofVaultService.retrieveProof(StorageKey.of(secret)))
+        when(proofVaultService.recordedProofs(any(UUID.class), eq(List.of(StorageKey.of(secret)))))
                 .thenThrow(new IllegalStateException("fail"));
 
         // Execute
@@ -86,7 +88,7 @@ public class CheckStateTaskTest {
         assertThrows(IllegalStateException.class, task::execute);
 
         verify(mintVaultService).load(mintEntity, false, true);
-        verify(proofVaultService).retrieveProof(StorageKey.of(secret));
+        verify(proofVaultService).recordedProofs(mintId, List.of(StorageKey.of(secret)));
     }
 
     // Ensures missing proofs are reported as unspent when the vault returns null.
@@ -103,13 +105,13 @@ public class CheckStateTaskTest {
         MintVaultService mintVaultService = Mockito.mock(MintVaultService.class);
 
         ProofVaultService proofVaultService = Mockito.mock(ProofVaultService.class);
-        when(proofVaultService.retrieveProof(StorageKey.of(secret))).thenReturn(null);
+        when(proofVaultService.recordedProofs(any(UUID.class), eq(List.of(StorageKey.of(secret))))).thenReturn(List.of());
 
         CheckStateTask task = new CheckStateTask(mintId, request, mintProtocolService, proofVaultService, mintVaultService);
         PostCheckStateResponse response = task.execute();
 
         verify(mintVaultService).load(mintEntity, false, true);
-        verify(proofVaultService).retrieveProof(StorageKey.of(secret));
+        verify(proofVaultService).recordedProofs(mintId, List.of(StorageKey.of(secret)));
 
         PostCheckStateResponse.ResponseState state = response.getStates().get(0);
         assertEquals(NUT07.UNSPENT, state.getState());
@@ -118,8 +120,7 @@ public class CheckStateTaskTest {
     }
 
     // Confirms that a request carrying more Ys than the declared maximum is refused with
-    // too_many_inputs, and that the vault is never consulted: the task performs one lookup per Y
-    // and is run once per mint, so an unbounded list is an amplification attack on the vault.
+    // too_many_inputs, and that the vault is never consulted: the task is run once per mint, so an unbounded list is an amplification attack on the vault.
     @Test
     public void refusesMoreSecretsThanTheMaximumWithoutTouchingTheVault() {
         UUID mintId = UUID.randomUUID();
@@ -150,7 +151,8 @@ public class CheckStateTaskTest {
         when(mintProtocolService.toMintEntity(any(Mint.class))).thenReturn(Mockito.mock(MintEntity.class));
         ProofVaultService proofVaultService = Mockito.mock(ProofVaultService.class);
         ProofEntity proofEntity = Mockito.mock(ProofEntity.class);
-        when(proofVaultService.retrieveProof(StorageKey.of(secret))).thenReturn(proofEntity);
+        when(proofEntity.getSecret()).thenReturn(secret.toString());
+        when(proofVaultService.recordedProofs(any(UUID.class), eq(List.of(StorageKey.of(secret))))).thenReturn(List.of(proofEntity));
         when(proofEntity.getState()).thenReturn(storedState);
         when(proofEntity.getWitness()).thenReturn(witness);
         return new CheckStateTask(UUID.randomUUID(), request, mintProtocolService, proofVaultService,

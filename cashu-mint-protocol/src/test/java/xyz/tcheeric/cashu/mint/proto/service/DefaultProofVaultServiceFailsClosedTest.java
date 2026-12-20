@@ -51,6 +51,8 @@ class DefaultProofVaultServiceFailsClosedTest {
     void aFailedLookupByYThrows() {
         DefaultProofVaultService svc = new DefaultProofVaultService(y -> {
             throw vaultFailure();
+        }, (mint, ys) -> {
+            throw vaultFailure();
         });
 
         assertThatThrownBy(() -> svc.retrieveProof(StorageKey.of(Y)))
@@ -75,6 +77,8 @@ class DefaultProofVaultServiceFailsClosedTest {
     void theDefaultRecordedProofsPropagatesAFailedLookup() {
         DefaultProofVaultService failing = new DefaultProofVaultService(y -> {
             throw vaultFailure();
+        }, (mint, ys) -> {
+            throw vaultFailure();
         });
         // Only the default method, so the per-key path rather than the bulk override is exercised.
         ProofVaultService perKey = new ProofVaultService() {
@@ -98,6 +102,8 @@ class DefaultProofVaultServiceFailsClosedTest {
     void checkStateFailsWhenTheVaultLookupFails() {
         DefaultProofVaultService svc = new DefaultProofVaultService(y -> {
             throw vaultFailure();
+        }, (mint, ys) -> {
+            throw vaultFailure();
         });
 
         assertThatThrownBy(() -> checkState(svc).execute()).isInstanceOf(CashuErrorException.class);
@@ -106,7 +112,7 @@ class DefaultProofVaultServiceFailsClosedTest {
     @Test
     @DisplayName("unchanged: a Y the vault does not hold is UNSPENT")
     void aYTheVaultDoesNotHoldIsUnspent() throws CashuErrorException {
-        PostCheckStateResponse response = checkState(new DefaultProofVaultService(y -> null)).execute();
+        PostCheckStateResponse response = checkState(new DefaultProofVaultService(y -> null, (mint, ys) -> List.of())).execute();
 
         assertThat(response.getStates().get(0).getState()).isEqualTo(NUT07.UNSPENT);
         assertThat(response.getStates().get(0).getWitness()).isNull();
@@ -120,7 +126,7 @@ class DefaultProofVaultServiceFailsClosedTest {
         spent.setState(ProofEntity.STATE_SPENT);
         spent.setWitness("{\"signatures\":[\"aa\"]}");
 
-        PostCheckStateResponse response = checkState(new DefaultProofVaultService(y -> spent)).execute();
+        PostCheckStateResponse response = checkState(new DefaultProofVaultService(y -> spent, (mint, ys) -> List.of(spent))).execute();
 
         assertThat(response.getStates().get(0).getState()).isEqualTo(NUT07.SPENT);
         assertThat(response.getStates().get(0).getWitness()).isNotNull();
