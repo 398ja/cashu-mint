@@ -16,6 +16,29 @@ import java.util.UUID;
 @Slf4j
 public class DefaultProofVaultService implements ProofVaultService {
 
+    /**
+     * The vault read behind {@link #retrieveProof(StorageKey)}: the row recorded under a curve
+     * point, or {@code null} when the vault holds none. A failed read throws.
+     */
+    @FunctionalInterface
+    public interface ProofReadByKey {
+        ProofEntity read(String yHex) throws CashuErrorException;
+    }
+
+    private final ProofReadByKey readByKey;
+
+    public DefaultProofVaultService() {
+        this(DBProofVault::retrieveProof);
+    }
+
+    /**
+     * Reads proofs by key through {@code readByKey} instead of the vault REST client, so a test can
+     * make the vault fail on whichever thread the caller runs the lookup.
+     */
+    public DefaultProofVaultService(ProofReadByKey readByKey) {
+        this.readByKey = readByKey;
+    }
+
     @Override
     public ProofEntity retrieveProof(UUID mintId, ProofSecret secret) throws CashuErrorException {
         try {
@@ -107,7 +130,7 @@ public class DefaultProofVaultService implements ProofVaultService {
     public ProofEntity retrieveProof(StorageKey key) throws CashuErrorException {
         try {
             // The key is already the stored point, so the vault is queried with it as-is.
-            return DBProofVault.retrieveProof(key.hex());
+            return readByKey.read(key.hex());
         } catch (CashuErrorException e) {
             log.warn("DefaultProofVaultService: failed to retrieve proof by Y {}: {}", key, e.getMessage());
             return null;
