@@ -19,11 +19,14 @@ import xyz.tcheeric.cashu.vault.db.model.MintEntity;
 import xyz.tcheeric.cashu.vault.db.model.ProofEntity;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -49,30 +52,29 @@ class CrossMintCheckStateMergerVaultReadCountTest {
     private static final int MINTS_CONSULTED = 6;
 
     @Test
-    @DisplayName("Six mints asking for the same Y cost one vault read")
-    // The measured defect, end to end: the merge runs one CheckStateTask per mint and each reads
-    // every requested Y, but the vault lookup is keyed on the curve point with no mint id, so all
-    // six mints ask one question. 120 GETs over 20 keys becomes 20.
-    void sixMintsAskingForTheSameYCostOneVaultRead() throws CashuErrorException {
+    @DisplayName("Each mint answers all its Ys in one bulk vault read, with no per-Y reads")
+    // #606: one GET per Y was a sequential scan each. Every mint now asks the mint-scoped bulk
+    // lookup once for all requested Ys, so a request costs one vault read per mint, whatever N is.
+    void eachMintAnswersAllItsYsInOneBulkRead() throws CashuErrorException {
         ProofVaultService vault = vaultHolding(Y_HELD_BY_THE_VAULT);
 
-        PostCheckStateResponse response = mergerOver(vault).merge(requestFor(Y_HELD_BY_THE_VAULT));
+        PostCheckStateResponse response = mergerOver(vault)
+                .merge(requestFor(Y_HELD_BY_THE_VAULT, Y_UNKNOWN_TO_THE_VAULT));
 
-        verify(vault, times(1)).retrieveProof(StorageKey.of(Y_HELD_BY_THE_VAULT));
-        assertThat(response.getStates()).hasSize(1);
+        verify(vault, times(MINTS_CONSULTED)).recordedProofs(any(UUID.class), anyCollection());
+        verify(vault, never()).retrieveProof(any(StorageKey.class));
+        assertThat(response.getStates()).hasSize(2);
+        assertThat(response.getStates().get(1).getState()).isEqualTo(NUT07.UNSPENT);
         assertThat(response.getStates().get(0).getState()).isEqualTo(NUT07.SPENT);
     }
 
     @Test
-    @DisplayName("A Y the vault does not hold also costs one read")
-    // The common case measured on staging was a proof that does not exist, where all six lookups
-    // returned null. Caching only hits would have left this case paying every round trip.
-    void aYTheVaultDoesNotHoldAlsoCostsOneRead() throws CashuErrorException {
+    @DisplayName("A Y the vault does not hold is UNSPENT")
+    void aYTheVaultDoesNotHoldIsUnspent() throws CashuErrorException {
         ProofVaultService vault = vaultHolding(Y_HELD_BY_THE_VAULT);
 
         PostCheckStateResponse response = mergerOver(vault).merge(requestFor(Y_UNKNOWN_TO_THE_VAULT));
 
-        verify(vault, times(1)).retrieveProof(StorageKey.of(Y_UNKNOWN_TO_THE_VAULT));
         assertThat(response.getStates().get(0).getState()).isEqualTo(NUT07.UNSPENT);
     }
 
@@ -93,8 +95,7 @@ class CrossMintCheckStateMergerVaultReadCountTest {
         assertThat(response.getStates())
                 .extracting(PostCheckStateResponse.ResponseState::getState)
                 .containsExactly(NUT07.SPENT, NUT07.UNSPENT, NUT07.SPENT);
-        verify(vault, times(1)).retrieveProof(StorageKey.of(Y_HELD_BY_THE_VAULT));
-        verify(vault, times(1)).retrieveProof(StorageKey.of(Y_UNKNOWN_TO_THE_VAULT));
+        verify(vault, times(MINTS_CONSULTED)).recordedProofs(any(UUID.class), anyCollection());
     }
 
     @Test
@@ -103,20 +104,19 @@ class CrossMintCheckStateMergerVaultReadCountTest {
     // lives in merge(...), so the second request must re-read the vault. Were it shared, this proof
     // would still read UNSPENT after being spent, which is a double-spend window.
     void aProofSpentBetweenTwoMergesReadsAsSpentInTheSecond() throws CashuErrorException {
-        ProofVaultService vault = Mockito.mock(ProofVaultService.class);
-        when(vault.retrieveProof(StorageKey.of(Y_HELD_BY_THE_VAULT))).thenReturn(null);
+        List<ProofEntity> rows = new ArrayList<>();
+        ProofVaultService vault = vaultRecording(rows);
         CrossMintCheckStateMerger merger = mergerOver(vault);
 
         PostCheckStateResponse beforeTheSpend = merger.merge(requestFor(Y_HELD_BY_THE_VAULT));
         assertThat(beforeTheSpend.getStates().get(0).getState()).isEqualTo(NUT07.UNSPENT);
 
-        ProofEntity spent = proofInState(ProofEntity.STATE_SPENT);
-        when(vault.retrieveProof(StorageKey.of(Y_HELD_BY_THE_VAULT))).thenReturn(spent);
+        rows.add(proofInState(Y_HELD_BY_THE_VAULT, ProofEntity.STATE_SPENT));
 
         PostCheckStateResponse afterTheSpend = merger.merge(requestFor(Y_HELD_BY_THE_VAULT));
         assertThat(afterTheSpend.getStates().get(0).getState()).isEqualTo(NUT07.SPENT);
 
-        verify(vault, times(2)).retrieveProof(StorageKey.of(Y_HELD_BY_THE_VAULT));
+        verify(vault, times(2 * MINTS_CONSULTED)).recordedProofs(any(UUID.class), anyCollection());
     }
 
     @Test
@@ -189,8 +189,7 @@ class CrossMintCheckStateMergerVaultReadCountTest {
                 return everyMint;
             }
         };
-        ProofVaultService vault = Mockito.mock(ProofVaultService.class);
-        when(vault.retrieveProof(StorageKey.of(Y_UNKNOWN_TO_THE_VAULT))).thenReturn(null);
+        ProofVaultService vault = vaultRecording(List.of());
         return new CrossMintCheckStateMerger(loadService, vault,
                 (mintId, request, lookupCache) -> {
                     mintsAsked.add(mintId);
@@ -202,17 +201,23 @@ class CrossMintCheckStateMergerVaultReadCountTest {
     }
 
     private static ProofVaultService vaultHolding(String y) throws CashuErrorException {
+        return vaultRecording(List.of(proofInState(y, ProofEntity.STATE_SPENT)));
+    }
+
+    /** A vault whose bulk lookup answers, per call, the rows currently in {@code rows}. */
+    private static ProofVaultService vaultRecording(List<ProofEntity> rows) throws CashuErrorException {
         ProofVaultService vault = Mockito.mock(ProofVaultService.class);
-        // The stub value is built first: stubbing a mock inside a when(...) argument leaves the
-        // outer stubbing unfinished and Mockito rejects it.
-        ProofEntity spent = proofInState(ProofEntity.STATE_SPENT);
-        when(vault.retrieveProof(StorageKey.of(y))).thenReturn(spent);
+        when(vault.recordedProofs(any(UUID.class), anyCollection())).thenAnswer(call -> {
+            Collection<StorageKey> asked = call.getArgument(1);
+            return rows.stream().filter(row -> asked.contains(StorageKey.of(row.getSecret()))).toList();
+        });
         return vault;
     }
 
-    private static ProofEntity proofInState(String state) {
-        ProofEntity proof = Mockito.mock(ProofEntity.class);
-        when(proof.getState()).thenReturn(state);
+    private static ProofEntity proofInState(String y, String state) {
+        ProofEntity proof = new ProofEntity();
+        proof.setSecret(y);
+        proof.setState(state);
         return proof;
     }
 

@@ -60,11 +60,12 @@ public class CheckStateTask extends InstrumentedTask<PostCheckStateResponse> {
         MintEntity mintEntity = mintProtocolService.toMintEntity(new Mint(mintId.toString()));
         mintVaultService.load(mintEntity, false, true);
 
+        java.util.Map<StorageKey, ProofEntity> recorded = recordedByKey();
         for (HashToCurveSecret hash : request.getHashToCurveSecrets()) {
             PostCheckStateResponse.ResponseState state = new PostCheckStateResponse.ResponseState();
             state.setHashToCurveSecret(hash);
             // NUT-07 supplies Y itself, which is the storage key: nothing is hashed.
-            ProofEntity proofEntity = proofVaultService.retrieveProof(StorageKey.of(hash));
+            ProofEntity proofEntity = recorded.get(StorageKey.of(hash));
             if (proofEntity == null) {
                 state.setState(NUT07.UNSPENT);
             } else {
@@ -79,6 +80,25 @@ public class CheckStateTask extends InstrumentedTask<PostCheckStateResponse> {
         }
 
         return response;
+    }
+
+    /**
+     * Every requested Y this mint has recorded, from one vault call (#606).
+     *
+     * <p>One {@code GET} per Y was a sequential scan of {@code t_proof} each, about 28ms per Y on
+     * staging. The mint-scoped bulk lookup is a single indexed query for all of them, and
+     * {@link PostCheckStateRequest#MAX_SECRETS} matches its 1000-key limit. A Y absent from the
+     * answer is not recorded, so UNSPENT. A failed call throws rather than reading as absent
+     * (#607). Nothing outlives this request.
+     */
+    private java.util.Map<StorageKey, ProofEntity> recordedByKey() throws CashuErrorException {
+        java.util.List<StorageKey> keys = request.getHashToCurveSecrets().stream()
+                .map(StorageKey::of).distinct().toList();
+        java.util.Map<StorageKey, ProofEntity> byKey = new java.util.HashMap<>();
+        for (ProofEntity row : proofVaultService.recordedProofs(mintId, keys)) {
+            byKey.putIfAbsent(StorageKey.of(row.getSecret()), row);
+        }
+        return byKey;
     }
 
     /**
@@ -108,8 +128,8 @@ public class CheckStateTask extends InstrumentedTask<PostCheckStateResponse> {
      * Refuses a request carrying more {@code Ys} than {@link PostCheckStateRequest#MAX_SECRETS}.
      *
      * <p>The limit is declared on the request DTO as a Bean Validation {@code @Size} constraint,
-     * which only fires where something applies it. Enforced here because this task performs one
-     * vault lookup per requested {@code Y} and is run once per mint by
+     * which only fires where something applies it. Enforced here because this task looks every
+     * requested {@code Y} up in the vault and is run once per mint by
      * {@code CrossMintCheckStateMerger} — across active and archived mints alike — so an
      * unbounded list is multiplied before it reaches the vault that every value-moving path
      * depends on. {@code /v1/checkstate} carries no authenticated principal, so the bound cannot
