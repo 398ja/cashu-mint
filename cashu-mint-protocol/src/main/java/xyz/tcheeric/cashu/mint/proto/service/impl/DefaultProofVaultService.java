@@ -16,15 +16,33 @@ import java.util.UUID;
 @Slf4j
 public class DefaultProofVaultService implements ProofVaultService {
 
+    /**
+     * The vault read behind {@link #retrieveProof(StorageKey)}: the row recorded under a curve
+     * point, or {@code null} when the vault holds none. A failed read throws.
+     */
+    @FunctionalInterface
+    public interface ProofReadByKey {
+        ProofEntity read(String yHex) throws CashuErrorException;
+    }
+
+    private final ProofReadByKey readByKey;
+
+    public DefaultProofVaultService() {
+        this(DBProofVault::retrieveProof);
+    }
+
+    /**
+     * Reads proofs by key through {@code readByKey} instead of the vault REST client, so a test can
+     * make the vault fail on whichever thread the caller runs the lookup.
+     */
+    public DefaultProofVaultService(ProofReadByKey readByKey) {
+        this.readByKey = readByKey;
+    }
+
     @Override
     public ProofEntity retrieveProof(UUID mintId, ProofSecret secret) throws CashuErrorException {
-        try {
-            return firstStoredUnderAnyKey(mintId, secret);
-        } catch (CashuErrorException e) {
-            // Log and return null so callers can treat missing/errored lookups as no-proof-found
-            log.warn("DefaultProofVaultService: failed to retrieve proof for secret {}: {}", secret, e.getMessage());
-            return null;
-        }
+        // A failed read propagates: null means "not recorded", which callers read as UNSPENT (#607).
+        return firstStoredUnderAnyKey(mintId, secret);
     }
 
     /**
@@ -105,13 +123,9 @@ public class DefaultProofVaultService implements ProofVaultService {
 
     @Override
     public ProofEntity retrieveProof(StorageKey key) throws CashuErrorException {
-        try {
-            // The key is already the stored point, so the vault is queried with it as-is.
-            return DBProofVault.retrieveProof(key.hex());
-        } catch (CashuErrorException e) {
-            log.warn("DefaultProofVaultService: failed to retrieve proof by Y {}: {}", key, e.getMessage());
-            return null;
-        }
+        // The key is already the stored point, so the vault is queried with it as-is. A failed read
+        // propagates rather than returning null: null means UNSPENT to checkstate and NUT-17 (#607).
+        return readByKey.read(key.hex());
     }
 
     // ---------------------------------------------------------------
