@@ -5,20 +5,13 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
-    inputs:
-      version:
-        description: >-
-          Version to verify and release, e.g. 0.36.2. Required on a manual run,
-          because github.ref_name is the BRANCH here, not a tag, and verifying
-          "master" against the registry would fail for the wrong reason.
-        required: true
-        type: string
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: github.ref_type == 'tag'  # imani-deploy#831: publish only from a tag, never a branch
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -70,6 +63,10 @@ jobs:
             exit 1
           fi
 
+      - name: Refuse if this version is already on the registry (imani-deploy#831)
+        # Anonymous HEAD on every deployable module's pom. Anything but 404 refuses (fails closed).
+        run: python3 .github/scripts/check-not-published.py
+
       # -P release only adds the requireReleaseDeps guard (no SNAPSHOT dependencies), which runs
       # in validate, before anything is built or deployed. skip-integration-tests is named too
       # because explicitly activating any profile switches off an activeByDefault one.
@@ -89,7 +86,7 @@ jobs:
         env:
           # On a tag push this is v0.36.2 and the script strips the "v".
           # On a manual run github.ref_name is the branch, so the input wins.
-          VERSION: ${{ inputs.version || github.ref_name }}
+          VERSION: ${{ github.ref_name }}
         run: python3 .github/scripts/verify-published.py
 
       # Only on a tag: action-gh-release needs one, and a manual run is for
