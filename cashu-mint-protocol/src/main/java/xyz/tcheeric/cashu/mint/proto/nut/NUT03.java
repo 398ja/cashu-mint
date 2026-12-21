@@ -84,9 +84,31 @@ public final class NUT03 {
                                                            String redeemerToken,
                                                            java.util.function.Consumer<String> receipt)
             throws CashuErrorException {
+        return swap(mintId, postSwapRequest, mintLoadService, signatureVaultService, mintVaultService,
+                proofVaultService, rawRedemption, redeemerToken, null, null, receipt);
+    }
+
+    /**
+     * As above, also carrying an issuer-signed declaration (cashu-mint#610) in place of a token.
+     *
+     * @param declarant      the raw {@code X-Cashu-Voucher-Declarant} header, or null
+     * @param declarationSig the raw {@code X-Cashu-Voucher-Declaration-Sig} header, or null
+     */
+    public static <T extends Secret> PostSwapResponse swap(@NonNull UUID mintId,
+                                                           @NonNull PostSwapRequest<T> postSwapRequest,
+                                                           @NonNull MintLoadService mintLoadService,
+                                                           @NonNull SignatureVaultService signatureVaultService,
+                                                           @NonNull MintVaultService mintVaultService,
+                                                           @NonNull ProofVaultService proofVaultService,
+                                                           String rawRedemption,
+                                                           String redeemerToken,
+                                                           String declarant,
+                                                           String declarationSig,
+                                                           java.util.function.Consumer<String> receipt)
+            throws CashuErrorException {
         SwapTask<T> task = new SwapTask<>(mintId, postSwapRequest, mintLoadService, signatureVaultService,
                 mintVaultService, proofVaultService)
-                .declaringRedemption(rawRedemption, redeemerToken);
+                .declaringRedemption(rawRedemption, redeemerToken, declarant, declarationSig);
         PostSwapResponse response = task.execute();
         if (receipt != null) {
             task.redemptionReceipt().ifPresent(receipt);

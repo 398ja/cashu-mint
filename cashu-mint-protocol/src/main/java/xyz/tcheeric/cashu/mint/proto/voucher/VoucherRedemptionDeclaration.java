@@ -39,6 +39,18 @@ public record VoucherRedemptionDeclaration(@NonNull String voucherId, long sats)
      */
     public static final String RECEIPT_HEADER = "X-Cashu-Voucher-Redemption-Receipt";
 
+    /**
+     * The header carrying the issuer's x-only public key (hex) on an issuer-signed declaration
+     * (cashu-mint#610). Must equal the {@code issuerId} of every input's blob.
+     */
+    public static final String DECLARANT_HEADER = "X-Cashu-Voucher-Declarant";
+
+    /**
+     * The header carrying the issuer's BIP-340 signature (hex) over {@link VoucherDeclarationMessage}.
+     * Not a secret: it is bound to one swap's inputs and outputs and authorises nothing spendable.
+     */
+    public static final String DECLARATION_SIG_HEADER = "X-Cashu-Voucher-Declaration-Sig";
+
     private static final Pattern VOUCHER_ID = Pattern.compile("[A-Za-z0-9-]{1,64}");
 
     public VoucherRedemptionDeclaration {

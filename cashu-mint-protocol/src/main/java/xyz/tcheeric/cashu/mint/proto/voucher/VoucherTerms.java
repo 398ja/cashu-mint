@@ -40,16 +40,9 @@ public record VoucherTerms(@NonNull String voucherId, Long capSats) {
      * @return the terms, or empty when the secret is not a voucher or names no voucher id
      */
     public static Optional<VoucherTerms> of(Secret secret) {
-        if (!(secret instanceof WellKnownSecret wks) || !VoucherMetadata.isVoucherCarrying(wks)) {
+        WellKnownSecret readable = readable(secret);
+        if (readable == null) {
             return Optional.empty();
-        }
-        WellKnownSecret readable = wks;
-        if (wks.getKind() == WellKnownSecret.Kind.VOUCHER && isTagless(wks)) {
-            VoucherSecret fromBlob = UnlockedVoucherBlob.read(wks);
-            if (fromBlob == null) {
-                return Optional.empty();
-            }
-            readable = fromBlob;
         }
         String voucherId = readable instanceof VoucherSecret vs && vs.getVoucherId() != null
                 ? vs.getVoucherId().toString()
@@ -66,6 +59,35 @@ public record VoucherTerms(@NonNull String voucherId, Long capSats) {
      * means 1.0, as {@code VoucherSecret.getIssuanceRatio} reads it.
      */
     static Long cap(Long faceValue, Double issuanceRatio) {
+        return capOf(faceValue, issuanceRatio);
+    }
+
+    /**
+     * The issuer id a voucher-carrying secret names (its blob's {@code issuerId}), for the
+     * issuer-signed redemption declaration (cashu-mint#610).
+     *
+     * @return the issuer id, or empty when the secret is not a readable voucher or names none
+     */
+    public static Optional<String> issuerIdOf(Secret secret) {
+        WellKnownSecret readable = readable(secret);
+        if (readable == null) {
+            return Optional.empty();
+        }
+        String issuerId = VoucherMetadata.issuerId(readable);
+        return issuerId == null || issuerId.isBlank() ? Optional.empty() : Optional.of(issuerId.strip());
+    }
+
+    private static WellKnownSecret readable(Secret secret) {
+        if (!(secret instanceof WellKnownSecret wks) || !VoucherMetadata.isVoucherCarrying(wks)) {
+            return null;
+        }
+        if (wks.getKind() == WellKnownSecret.Kind.VOUCHER && isTagless(wks)) {
+            return UnlockedVoucherBlob.read(wks);
+        }
+        return wks;
+    }
+
+    private static Long capOf(Long faceValue, Double issuanceRatio) {
         if (faceValue == null || faceValue <= 0) {
             return null;
         }

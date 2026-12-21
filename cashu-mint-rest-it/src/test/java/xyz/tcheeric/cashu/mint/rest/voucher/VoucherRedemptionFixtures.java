@@ -213,9 +213,14 @@ abstract class VoucherRedemptionFixtures extends AbstractMintDurableIT {
    * {@code data}, tags empty. Signed once; every proof carries the same blob.
    */
   static String signedBlobHex(String voucherId) {
+    return signedBlobHex(voucherId, STALL);
+  }
+
+  /** As {@link #signedBlobHex(String)}, naming {@code issuerId} (cashu-mint#610: the stall's x-only key). */
+  static String signedBlobHex(String voucherId, String issuerId) {
     VoucherSecret secret = VoucherSecret.builder()
         .voucherId(UUID.fromString(voucherId))
-        .issuerId(STALL)
+        .issuerId(issuerId)
         .unit("EUR")
         .faceValue(FACE_CENTS)
         .backingStrategy(BackingStrategy.MINIMAL.name())
@@ -227,7 +232,7 @@ abstract class VoucherRedemptionFixtures extends AbstractMintDurableIT {
     VoucherSignatureService.createSigned(secret, Hex.toHexString(ISSUER_KEY), pub);
     Map<String, Object> blob = new LinkedHashMap<>();
     blob.put("voucherId", voucherId);
-    blob.put("issuerId", STALL);
+    blob.put("issuerId", issuerId);
     blob.put("unit", "EUR");
     blob.put("faceValue", FACE_CENTS);
     blob.put("backingStrategy", BackingStrategy.MINIMAL.name());

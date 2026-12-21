@@ -40,6 +40,8 @@ public class MicrometerVoucherMetricsRecorder implements VoucherMetricsRecorder 
     private final Map<VoucherRedemptionCapMode, Counter> overspend =
             new EnumMap<>(VoucherRedemptionCapMode.class);
     private final Map<String, Counter> redemptionDeclared = new java.util.HashMap<>();
+    private final Map<String, Counter> declared = new java.util.HashMap<>();
+    private final Counter declarationSigInvalid;
     private final Counter iouIssuanceAttempted;
     private final Counter lazyFundingCreated;
     private final Counter fundingRecovered;
@@ -104,6 +106,29 @@ public class MicrometerVoucherMetricsRecorder implements VoucherMetricsRecorder 
                     .tag("outcome", outcome)
                     .register(registry));
         }
+        // cashu-mint#610: who authorised a declaration, a gateway token or an issuer signature.
+        for (String redeemer : new String[] {"gateway", "wallet"}) {
+            declared.put(redeemer, Counter.builder(METRIC_PREFIX + "declared_total")
+                    .description("Voucher redemption declarations authorised, by redeemer kind")
+                    .tag("redeemer", redeemer)
+                    .register(registry));
+        }
+        declarationSigInvalid = Counter.builder(METRIC_PREFIX + "declaration_sig_invalid_total")
+                .description("Issuer-signed voucher redemption declarations that were malformed, foreign or did not verify")
+                .register(registry);
+    }
+
+    @Override
+    public void voucherDeclared(String redeemer) {
+        Counter counter = declared.get(redeemer);
+        if (counter != null) {
+            counter.increment();
+        }
+    }
+
+    @Override
+    public void declarationSigInvalid() {
+        declarationSigInvalid.increment();
     }
 
     @Override

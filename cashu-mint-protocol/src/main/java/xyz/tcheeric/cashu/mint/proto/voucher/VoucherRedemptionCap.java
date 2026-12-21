@@ -2,10 +2,13 @@ package xyz.tcheeric.cashu.mint.proto.voucher;
 
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
+import xyz.tcheeric.cashu.common.BlindedMessage;
 import xyz.tcheeric.cashu.common.Proof;
 import xyz.tcheeric.cashu.common.Secret;
 import xyz.tcheeric.cashu.common.nut00.CashuErrorCode;
 import xyz.tcheeric.cashu.common.util.CashuErrorException;
+import xyz.tcheeric.cashu.mint.proto.crypto.ProofSecret;
+import xyz.tcheeric.cashu.mint.proto.crypto.SpentProofKey;
 import xyz.tcheeric.cashu.mint.proto.domain.VoucherRedemptionCapMode;
 import xyz.tcheeric.cashu.mint.proto.metrics.MetricRecorders;
 import xyz.tcheeric.cashu.mint.proto.ports.VoucherRedemptionLedger;
@@ -119,6 +122,19 @@ public final class VoucherRedemptionCap {
      *                             a trusted redeemer token
      */
     public Optional<Authorised> authorise(String rawDeclaration, String redeemerToken) throws CashuErrorException {
+        return authorise(rawDeclaration, redeemerToken, null, null);
+    }
+
+    /**
+     * As {@link #authorise(String, String)}, also accepting the issuer-signed declaration of
+     * cashu-mint#610 instead of a redeemer token: {@value VoucherRedemptionDeclaration#DECLARANT_HEADER}
+     * (the issuer's x-only key) and {@value VoucherRedemptionDeclaration#DECLARATION_SIG_HEADER}
+     * (BIP-340). Only their shape is checked here; the signature, which binds the swap's inputs
+     * and outputs, is verified by {@link #match(Authorised, List, VoucherDocumentContext, List)}.
+     * A trusted token wins when both are sent.
+     */
+    public Optional<Authorised> authorise(String rawDeclaration, String redeemerToken, String declarant,
+                                          String declarationSig) throws CashuErrorException {
         if (mode == VoucherRedemptionCapMode.OFF || rawDeclaration == null || rawDeclaration.isBlank()) {
             return Optional.empty();
         }
@@ -132,12 +148,25 @@ public final class VoucherRedemptionCap {
             return Optional.empty();
         }
         Optional<String> digest = trustedDigest(redeemerToken);
+        boolean walletDeclared = (declarant != null && !declarant.isBlank())
+                || (declarationSig != null && !declarationSig.isBlank());
+        if (digest.isEmpty() && walletDeclared) {
+            if (!VoucherDeclarationMessage.isXOnlyHex(declarant)
+                    || !VoucherDeclarationMessage.isSignatureHex(declarationSig)) {
+                return sigInvalid(declaration, "malformed declarant or signature");
+            }
+            String key = declarant.strip().toLowerCase();
+            return Optional.of(new Authorised(declaration,
+                    HexFormat.of().formatHex(sha256(WALLET_DIGEST_PREFIX + key)), key,
+                    declarationSig.strip().toLowerCase()));
+        }
         if (digest.isEmpty()) {
             // A declaration spends someone's coupon allowance, so anyone able to send one could
             // exhaust a coupon they do not hold.
             return refuseOrIgnore("unauthorised", declaration.voucherIdPrefix(), CashuErrorCode.clear_auth_failed,
                     "Voucher redemption declarations need a trusted redeemer token");
         }
+        MetricRecorders.voucher().voucherDeclared("gateway");
         return Optional.of(new Authorised(declaration, digest.get()));
     }
 
@@ -161,6 +190,72 @@ public final class VoucherRedemptionCap {
     public <T extends Secret> Optional<VoucherTerms> match(@NonNull Authorised authorised,
                                                            @NonNull List<Proof<T>> inputs,
                                                            @NonNull VoucherDocumentContext documents)
+            throws CashuErrorException {
+        return match(authorised, inputs, documents, List.of());
+    }
+
+    /**
+     * As {@link #match(Authorised, List, VoucherDocumentContext)}, and for an issuer-signed
+     * declaration (cashu-mint#610) also checks that every input's blob names the declarant as its
+     * {@code issuerId} and that the signature verifies over {@link VoucherDeclarationMessage} for
+     * these inputs and {@code outputs}. A failure there is {@code clear_auth_failed} (401) in
+     * {@code enforce}, and is ignored and counted in {@code log}, as a bad redeemer token is.
+     *
+     * @param outputs the swap's blinded messages, in request order
+     */
+    public <T extends Secret> Optional<VoucherTerms> match(@NonNull Authorised authorised,
+                                                           @NonNull List<Proof<T>> inputs,
+                                                           @NonNull VoucherDocumentContext documents,
+                                                           @NonNull List<BlindedMessage> outputs)
+            throws CashuErrorException {
+        Optional<VoucherTerms> matched = matchTerms(authorised, inputs, documents);
+        if (matched.isEmpty() || !authorised.walletDeclared()) {
+            return matched;
+        }
+        return verifyIssuerSignature(authorised, inputs, documents, outputs).isPresent() ? matched : Optional.empty();
+    }
+
+    private <T extends Secret> Optional<Boolean> verifyIssuerSignature(Authorised authorised, List<Proof<T>> inputs,
+                                                                       VoucherDocumentContext documents,
+                                                                       List<BlindedMessage> outputs)
+            throws CashuErrorException {
+        VoucherRedemptionDeclaration declaration = authorised.declaration();
+        List<byte[]> ys = new ArrayList<>(inputs.size());
+        for (Proof<T> input : inputs) {
+            Optional<String> issuerId = VoucherTerms.issuerIdOf(documents.termsSecret(input.getSecret()));
+            if (issuerId.isEmpty() || !issuerId.get().equalsIgnoreCase(authorised.declarant())) {
+                // Griefing: a key other than the coupon's issuer declaring against it.
+                return sigInvalid(declaration, "declarant is not the inputs' issuer").map(a -> true);
+            }
+            ys.add(HexFormat.of().parseHex(SpentProofKey.issuanceKey(ProofSecret.of(input.getSecret())).hex()));
+        }
+        List<byte[]> bs = new ArrayList<>(outputs.size());
+        try {
+            for (BlindedMessage output : outputs) {
+                bs.add(HexFormat.of().parseHex(String.valueOf(output.getBlindedMessage())));
+            }
+        } catch (IllegalArgumentException notHex) {
+            return sigInvalid(declaration, "unreadable output").map(a -> true);
+        }
+        byte[] msg = VoucherDeclarationMessage.of(declaration.voucherId(), declaration.sats(), ys, bs);
+        if (!VoucherDeclarationMessage.verify(msg, authorised.declarant(), authorised.declarationSig())) {
+            return sigInvalid(declaration, "signature does not verify for this swap").map(a -> true);
+        }
+        MetricRecorders.voucher().voucherDeclared("wallet");
+        return Optional.of(true);
+    }
+
+    private Optional<Authorised> sigInvalid(VoucherRedemptionDeclaration declaration, String why)
+            throws CashuErrorException {
+        MetricRecorders.voucher().declarationSigInvalid();
+        log.warn("voucher_redemption_declaration_sig_invalid voucherId={} reason=\"{}\"", declaration.voucherIdPrefix(),
+                why);
+        return refuseOrIgnore("unauthorised", declaration.voucherIdPrefix(), CashuErrorCode.clear_auth_failed,
+                "Voucher redemption declaration signature is invalid: " + why);
+    }
+
+    private <T extends Secret> Optional<VoucherTerms> matchTerms(Authorised authorised, List<Proof<T>> inputs,
+                                                                 VoucherDocumentContext documents)
             throws CashuErrorException {
         VoucherRedemptionDeclaration declaration = authorised.declaration();
         VoucherTerms terms = null;
@@ -374,6 +469,9 @@ public final class VoucherRedemptionCap {
         return match ? Optional.of(HexFormat.of().formatHex(presented)) : Optional.empty();
     }
 
+    /** Salts the ledger's redeemer digest of an issuer-signed declaration, so it is never a token's. */
+    private static final String WALLET_DIGEST_PREFIX = "imani-wallet-declarant:";
+
     private static String prefix(String value) {
         return value.length() <= 12 ? value : value.substring(0, 12);
     }
@@ -392,7 +490,18 @@ public final class VoucherRedemptionCap {
      * @param declaration    what it declares
      * @param redeemerDigest the hex SHA-256 of the token that declared it, never the token
      */
-    public record Authorised(@NonNull VoucherRedemptionDeclaration declaration, @NonNull String redeemerDigest) {
+    public record Authorised(@NonNull VoucherRedemptionDeclaration declaration, @NonNull String redeemerDigest,
+                             String declarant, String declarationSig) {
+
+        /** A declaration authorised by a redeemer token. */
+        public Authorised(@NonNull VoucherRedemptionDeclaration declaration, @NonNull String redeemerDigest) {
+            this(declaration, redeemerDigest, null, null);
+        }
+
+        /** @return whether this is an issuer-signed declaration (cashu-mint#610) */
+        public boolean walletDeclared() {
+            return declarant != null;
+        }
 
         /** @return the digest's first 8 hex characters: which service declared, for logs */
         public String redeemerLabel() {

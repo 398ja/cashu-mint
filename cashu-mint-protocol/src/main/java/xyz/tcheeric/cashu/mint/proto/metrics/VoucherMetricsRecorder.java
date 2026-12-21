@@ -129,4 +129,19 @@ public interface VoucherMetricsRecorder {
      */
     default void redemptionDeclared(String outcome) {
     }
+
+    /**
+     * A redemption declaration was authorised: {@code cashu_mint_voucher_declared_total{redeemer}}
+     * (cashu-mint#610). {@code gateway} for a trusted redeemer token, {@code wallet} for a verified
+     * issuer signature.
+     */
+    default void voucherDeclared(String redeemer) {
+    }
+
+    /**
+     * An issuer-signed declaration was malformed, by a key other than the inputs' issuer, or did
+     * not verify for its swap: {@code cashu_mint_voucher_declaration_sig_invalid_total}.
+     */
+    default void declarationSigInvalid() {
+    }
 }

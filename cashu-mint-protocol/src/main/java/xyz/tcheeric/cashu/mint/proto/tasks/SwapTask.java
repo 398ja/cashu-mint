@@ -80,6 +80,8 @@ public class SwapTask<T extends Secret> extends InstrumentedTask<PostSwapRespons
     /** The raw {@code X-Cashu-Voucher-Redemption} header (cashu-mint#540), or null. */
     private String rawRedemption;
     private String redeemerToken;
+    private String declarant;
+    private String declarationSig;
     private VoucherRedemptionCap redemptionCap;
 
     /** Whether any output of this swap has been signed: a claim is only given back if not. */
@@ -96,6 +98,16 @@ public class SwapTask<T extends Secret> extends InstrumentedTask<PostSwapRespons
      * @param rawDeclaration the {@code X-Cashu-Voucher-Redemption} header, or null
      * @param redeemerToken  the {@code X-Cashu-Voucher-Redeemer} header, or null
      * @return this task
+     */
+    public SwapTask<T> declaringRedemption(String rawDeclaration, String redeemerToken, String declarant,
+                                           String declarationSig) {
+        this.declarant = declarant;
+        this.declarationSig = declarationSig;
+        return declaringRedemption(rawDeclaration, redeemerToken);
+    }
+
+    /**
+     * As {@link #declaringRedemption(String, String, String, String)} without an issuer signature.
      */
     public SwapTask<T> declaringRedemption(String rawDeclaration, String redeemerToken) {
         this.rawRedemption = rawDeclaration;
@@ -320,9 +332,10 @@ public class SwapTask<T extends Secret> extends InstrumentedTask<PostSwapRespons
         // cashu-mint#540: a redeemer's declaration is checked before anything else, so a malformed
         // or unauthorised one costs nothing. Only enforce refuses; log ignores and counts it.
         VoucherRedemptionCap cap = redemptionCap != null ? redemptionCap : InstalledVoucherRedemptionCap.current();
-        Optional<VoucherRedemptionCap.Authorised> declared = cap.authorise(rawRedemption, redeemerToken);
+        Optional<VoucherRedemptionCap.Authorised> declared = cap.authorise(rawRedemption, redeemerToken,
+                declarant, declarationSig);
         Optional<VoucherTerms> redeemed = declared.isPresent()
-                ? cap.match(declared.get(), proofsToSwap, voucherDocuments)
+                ? cap.match(declared.get(), proofsToSwap, voucherDocuments, request.getBlindedMessages())
                 : Optional.empty();
 
         // cashu-mint#551: the shared validation also refuses inputs on a keyset past its
