@@ -578,13 +578,23 @@ public class CashuController<T extends Secret> implements org.springframework.co
     // Spec-compliant: /v1/checkstate without mint id; infer or merge across mints
     @PostMapping("/checkstate")
     public ResponseEntity<PostCheckStateResponse> checkstate(@Valid @RequestBody PostCheckStateRequest request) throws CashuErrorException {
-        return ResponseEntity.ok(checkStateMerger.merge(request));
+        xyz.tcheeric.cashu.mint.proto.util.RequestCorrelation.begin();
+        try {
+            return ResponseEntity.ok(checkStateMerger.merge(request));
+        } finally {
+            xyz.tcheeric.cashu.mint.proto.util.RequestCorrelation.end();
+        }
     }
 
     @PostMapping("/restore")
     public ResponseEntity<PostRestoreResponse> restore(@Valid @RequestBody PostRestoreRequest request) throws CashuErrorException {
-        PostRestoreResponse response = NUT09.restore(request, signatureVaultService);
-        return ResponseEntity.ok(response);
+        xyz.tcheeric.cashu.mint.proto.util.RequestCorrelation.begin();
+        try {
+            PostRestoreResponse response = NUT09.restore(request, signatureVaultService);
+            return ResponseEntity.ok(response);
+        } finally {
+            xyz.tcheeric.cashu.mint.proto.util.RequestCorrelation.end();
+        }
     }
 
     // ---- Spec 036 trace producer seams ----

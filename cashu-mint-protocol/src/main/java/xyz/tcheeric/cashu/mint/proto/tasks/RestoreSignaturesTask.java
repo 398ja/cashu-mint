@@ -103,8 +103,9 @@ public class RestoreSignaturesTask extends InstrumentedTask<PostRestoreResponse>
             }
         }
 
-        log.info("NUT-09 restore completed: {}/{} signatures found (matches={}, gaps={})",
-                foundCount, requestedCount, foundCount, notFoundCount);
+        log.info("NUT-09 restore completed: {}/{} signatures found (matches={}, gaps={}) cid={}",
+                foundCount, requestedCount, foundCount, notFoundCount,
+                xyz.tcheeric.cashu.mint.proto.util.RequestCorrelation.current());
 
         if (foundCount > 0) {
             log.debug("NUT-09 recovered signatures for keysets: {}",
