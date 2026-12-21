@@ -3,6 +3,7 @@ package xyz.tcheeric.cashu.mint.proto.tasks;
 import lombok.NonNull;
 import lombok.extern.slf4j.Slf4j;
 import xyz.tcheeric.cashu.common.KeySet;
+import xyz.tcheeric.cashu.common.nut02.UnknownKeySetException;
 import xyz.tcheeric.cashu.common.util.CashuErrorException;
 import xyz.tcheeric.cashu.mint.proto.service.MintLoadService;
 import xyz.tcheeric.cashu.mint.proto.service.impl.DefaultMintLoadService;
@@ -33,6 +34,6 @@ public class LoadKeySetTask extends InstrumentedTask<KeySet> {
                 .filter(keySet -> null != keySet.getId())
                 .filter(keySet -> keySet.getId().equals(keysetId))
                 .findFirst()
-                .orElseThrow();
+                .orElseThrow(() -> new UnknownKeySetException(keysetId));
     }
 }
