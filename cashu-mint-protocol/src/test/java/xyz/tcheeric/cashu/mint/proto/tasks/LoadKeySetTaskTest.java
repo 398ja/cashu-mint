@@ -26,6 +26,7 @@ public class LoadKeySetTaskTest {
         assertEquals(ks, result);
     }
 
+    // Throws UnknownKeySetException with the requested id when no keyset matches.
     @Test
     public void executeUnknownKeySetThrowsUnknownKeySetException() throws CashuErrorException {
         MintLoadService service = Mockito.mock(MintLoadService.class);

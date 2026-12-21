@@ -21,6 +21,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 class CashuControllerUnknownKeySetTest {
 
+    // Returns 404 with keyset_not_known when the requested keyset does not exist.
     @Test
     void unknownKeysetReturns404WithKeysetNotKnown() throws Exception {
         MintLoadService mintLoadService = mock(MintLoadService.class);
