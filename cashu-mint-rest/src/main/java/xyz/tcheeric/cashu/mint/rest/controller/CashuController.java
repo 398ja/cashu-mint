@@ -283,6 +283,8 @@ public class CashuController<T extends Secret> implements org.springframework.co
                     mintVaultService, proofVaultService,
                     httpRequest.getHeader(VoucherRedemptionDeclaration.HEADER),
                     httpRequest.getHeader(VoucherRedemptionDeclaration.REDEEMER_HEADER),
+                    httpRequest.getHeader(VoucherRedemptionDeclaration.DECLARANT_HEADER),
+                    httpRequest.getHeader(VoucherRedemptionDeclaration.DECLARATION_SIG_HEADER),
                     r -> receipt[0] = r);
             long duration = System.currentTimeMillis() - startTime;
 
