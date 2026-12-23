@@ -148,7 +148,7 @@
              CVE-2026-65905, both authentication bypasses. The advisories name
              10.1.58 as the fix, but that was never published to Maven Central
              (the index skips .57 to .59), so the real floor is 10.1.59. -->
-        <tomcat.version>10.1.59</tomcat.version>
+        <tomcat.version>10.1.62</tomcat.version>
         <wiremock.version>3.9.1</wiremock.version>
         <jakarta-servlet-api.version>6.0.0</jakarta-servlet-api.version>
         <jqwik.version>1.8.0</jqwik.version>
