@@ -78,3 +78,4 @@ cashu-mint-admin/mint-admin-web/node/
 scripts/preload-test-data.json
 scripts/iou-preload-test-data.json
 scripts/preload-test-data.sql
+.specify/
