@@ -1,6 +1,7 @@
 package xyz.tcheeric.cashu.mint.rest.service;
 
 import lombok.NonNull;
+import lombok.extern.slf4j.Slf4j;
 import lombok.Value;
 import xyz.tcheeric.cashu.common.HashToCurveSecret;
 import xyz.tcheeric.cashu.common.Mint;
@@ -37,6 +38,7 @@ import java.util.UUID;
  *
  * @see <a href="https://github.com/cashubtc/nuts/blob/main/07.md">NUT-07</a>
  */
+@Slf4j
 public class CrossMintCheckStateMerger {
 
     /**
@@ -119,7 +121,51 @@ public class CrossMintCheckStateMerger {
         for (Mint mint : allMints()) {
             mergeMintStates(statesByY, mint, request, lookupCache);
         }
-        return respondInRequestOrder(request, statesByY);
+        PostCheckStateResponse response = respondInRequestOrder(request, statesByY);
+        logOutcome(response);
+        return response;
+    }
+
+    /**
+     * The one INFO line per checkstate call (#612): how many Ys and how many in each state, with
+     * the request correlation id also carried by the NUT-09 restore line. No Y appears in it.
+     */
+    static String summarize(PostCheckStateResponse response, String cid) {
+        int ys = 0;
+        int unspent = 0;
+        int pending = 0;
+        int spent = 0;
+        if (response.getStates() != null) {
+            for (PostCheckStateResponse.ResponseState state : response.getStates()) {
+                ys++;
+                if (NUT07.SPENT.equals(state.getState())) {
+                    spent++;
+                } else if (NUT07.PENDING.equals(state.getState())) {
+                    pending++;
+                } else {
+                    unspent++;
+                }
+            }
+        }
+        return "NUT-07 checkstate completed: ys=" + ys + " UNSPENT=" + unspent + " PENDING=" + pending
+                + " SPENT=" + spent + " cid=" + cid;
+    }
+
+    /** Logs {@link #summarize}; per-Y detail is DEBUG only and carries an 8-character prefix, never a full Y. */
+    private static void logOutcome(PostCheckStateResponse response) {
+        String cid = xyz.tcheeric.cashu.mint.proto.util.RequestCorrelation.current();
+        log.info("{}", summarize(response, cid));
+        if (log.isDebugEnabled() && response.getStates() != null) {
+            for (PostCheckStateResponse.ResponseState state : response.getStates()) {
+                log.debug("NUT-07 checkstate cid={} y={}.. state={}", cid,
+                        yPrefix(state.getHashToCurveSecret()), state.getState());
+            }
+        }
+    }
+
+    static String yPrefix(Object y) {
+        String s = String.valueOf(y);
+        return s.substring(0, Math.min(8, s.length()));
     }
 
     /**

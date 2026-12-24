@@ -137,6 +137,8 @@ mvn -pl cashu-mint-observability test -Dtest=MetricsReferenceContractTest -Dmetr
 | `cashu_mint_melt_proofs_not_bound_total` | counter | — | Melt requests failed closed because proofs could not be bound exclusively to the saga |
 | `cashu_mint_melt_stuck_payment_unknown` | gauge | — | Melt sagas stuck in PAYMENT_UNKNOWN past cashu.mint.melt.payment-unknown-ttl (see MeltSagaJpaRepository#countStuckPaymentUnknown) |
 | `cashu_mint_quote_paid_unissued` | gauge | — | Mint quotes in PAID past the stranded TTL: payment accepted, nothing issued, and nothing will issue it without the client returning (see MintQuoteJpaRepository#countPaidUnissued) |
+| `cashu_mint_voucher_declaration_sig_invalid_total` | counter | — | Issuer-signed voucher redemption declarations that were malformed, foreign or did not verify |
+| `cashu_mint_voucher_declared_total` | counter | `redeemer` | Voucher redemption declarations authorised, by redeemer kind |
 | `cashu_mint_voucher_funding_reconciled_total` | counter | `outcome` | Paid-but-unfunded voucher quotes resolved by the reconciler, by outcome |
 | `cashu_mint_voucher_iou_issued_total` | counter | — | IOU-funded voucher issuances attempted, whatever the policy outcome |
 | `cashu_mint_voucher_issued_total` | counter | `funding_source` | Vouchers issued, by funding source |
