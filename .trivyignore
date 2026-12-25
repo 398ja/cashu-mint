@@ -17,5 +17,11 @@
 # Review by 2027-03-01, or when the mint moves to Boot 4.
 CVE-2026-47884
 # CVE-2026-47890 -- same jar. Needs view fragments rendered into Server-Sent Events; the mint
-# serves no SSE and no view fragments. Same fix path and review date as above.
+# serves no SSE and no view fragments. Same fix path as above. Review by 2027-03-31.
 CVE-2026-47890
+# CVE-2026-59313 -- spring-webmvc 6.2.x via Spring Boot 3.5. Needs Spring MVC's functional web
+# framework (RouterFunction, ServerResponse.sse()), which this service does not use (it serves
+# no Server-Sent Events).
+# The free fix is only in Spring 7.0.9 (Boot 4); 6.2.20 is commercial-only.
+# Review by 2027-03-31, or when the service moves to Boot 4.
+CVE-2026-59313
